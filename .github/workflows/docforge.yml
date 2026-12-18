@@ -49,5 +49,31 @@ jobs:
           fi
           rm -f clippy.log
           exit "$status"
-      - run: cargo test --workspace --locked
+      - name: Run tests
+        shell: bash
+        run: |
+          status=0
+          cargo test --workspace --locked > test.log 2>&1 || status=$?
+          cat test.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Test diagnostics'
+              echo '```text'
+              cat test.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            diagnostics=$(python3 - <<'PY'
+          from pathlib import Path
+          text = Path("test.log").read_text(errors="replace")
+          chunk_size = 2500
+          for index, start in enumerate(range(0, len(text), chunk_size), 1):
+              chunk = text[start:start + chunk_size]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Test diagnostics {index}::{escaped}")
+          PY
+          )
+            printf '%s\n' "$diagnostics"
+          fi
+          rm -f test.log
+          exit "$status"
       - run: cargo run --locked -p docforge-cli -- --help

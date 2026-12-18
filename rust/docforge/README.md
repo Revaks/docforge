@@ -6,21 +6,21 @@ Standalone Cargo workspace для проекта DocForge (рабочее наз
 ## Состав
 
 - `crates/docforge-core` — единая модель документа (`DocumentSpec`, `PageSpec`,
-  `Block`, `BBox`, `Span`, `ImageRef`, `Meta`), PDF-ingest через PDFium и базовые
-  конвертеры. `extract_pdf` превращает текстовый слой PDF в `DocumentSpec`;
-  `write_epub` создаёт EPUB 3 с `mimetype` (STORE), OPF, навигацией, XHTML-главами
-  и CSS. Для EPUB используется небольшой внутренний ZIP32 STORE writer, внешние
-  crate-зависимости не добавлены.
+  `Block`, `BBox`, `Span`, `ImageRef`, `Meta`), PDF-ingest через PDFium, DOCX
+  reader/writer и EPUB writer. `extract_pdf` превращает текстовый слой PDF в
+  `DocumentSpec`; `write_epub` создаёт EPUB 3 с `mimetype` (STORE), OPF,
+  навигацией, XHTML-главами и CSS; `write_docx` создаёт OPC/ZIP32 DOCX, а
+  `read_docx` загружает WordprocessingML обратно в общую модель.
 - `crates/docforge-cli` — CLI `docforge`: `inspect <file> [--text]` читает текстовый
-  слой PDF; `convert <file> --to epub [--out] [--lang]` создаёт EPUB. `convert
-  --to docx|pdf`, `digitize`, `compare`, `edit` и `epub-check` пока остаются
-  честными заглушками.
+  слой PDF; `convert <file.pdf> --to epub|docx [--out] [--lang]` создаёт EPUB или
+  DOCX из PDF. `convert --to pdf`, `digitize`, `compare`, `edit` и `epub-check`
+  пока остаются честными заглушками.
 - `crates/docforge-server` — локальный `axum`-сервер на `127.0.0.1:8765`:
   `GET /` — HTML-заглушка, `GET /health` — JSON статуса.
 - `../../.github/workflows/docforge.yml` — корневой GitHub Actions workflow:
   fmt, clippy (`-D warnings`), test и CLI help на ubuntu-latest и windows-latest.
 
-### Ограничения текущего PDF → EPUB
+### Ограничения текущих конвертеров
 
 - Работает с PDF, в котором уже есть текстовый слой; сканы без текста остаются
   пустыми — для них потребуется этап OCR.
@@ -29,6 +29,20 @@ Standalone Cargo workspace для проекта DocForge (рабочее наз
   таблицы и чтение порядка ещё требуют улучшения; при отсутствии сегментов
   остаётся текстовый fallback с примерными bbox.
 - Каждая страница становится отдельной XHTML-главой. Изображения пока не встраиваются.
+
+### DOCX
+
+- `read_docx(path, lang)` читает основной `word/document.xml` из ZIP/OPC, включая
+  текст, title/heading/quote/caption/footnote styles, списки, bold/italic runs и
+  табличный текст. Чтение поддерживает ZIP STORE и DEFLATE; DOCX не принимает
+  через CLI отдельно от планируемой конвертации в PDF.
+- `write_docx` сохраняет базовые типы блоков, bold/italic, список и таблицу в
+  самодостаточный OPC/ZIP32 пакет. Картинки, сноски как отдельные части,
+  колонтитулы, сложные стили/нумерация и точная вёрстка пока не поддерживаются.
+- DOCX преобразуется в одну потоковую страницу `DocumentSpec`; для неё создаются
+  последовательные оценочные bbox, поскольку DOCX хранит reflowable layout, а не
+  измеренные координаты текста. Это отдельно от измеренных PDF bbox; fallback
+  оценки PDF используются только для страниц без пригодной сегментной геометрии.
 
 ## Проверка
 
@@ -39,6 +53,7 @@ cargo test --workspace --locked
 cargo run --locked -p docforge-cli -- --help
 cargo run --locked -p docforge-cli -- inspect book.pdf --text
 cargo run --locked -p docforge-cli -- convert book.pdf --to epub --out book.epub
+cargo run --locked -p docforge-cli -- convert book.pdf --to docx --out book.docx
 ```
 
 Нужен Rust stable. При первом запуске PDF-операций/тестов `pdfium-bundled` скачивает
