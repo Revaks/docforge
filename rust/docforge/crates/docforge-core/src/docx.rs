@@ -163,14 +163,14 @@ impl DocumentParser {
             }
             b"pgSz" => {
                 if let Some(width) =
-                    attribute_value(element, b"w")?.and_then(|value| value.parse().ok())
+                    attribute_value(element, b"w")?.and_then(|value| value.parse::<u32>().ok())
                 {
                     if width > 0 {
                         self.width_pt = width as f32 / 20.0;
                     }
                 }
                 if let Some(height) =
-                    attribute_value(element, b"h")?.and_then(|value| value.parse().ok())
+                    attribute_value(element, b"h")?.and_then(|value| value.parse::<u32>().ok())
                 {
                     if height > 0 {
                         self.height_pt = height as f32 / 20.0;

@@ -119,7 +119,7 @@ enum Commands {
 }
 
 /// Поддерживаемые целевые форматы конвертации.
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ConvertFormat {
     Epub,
     Docx,
@@ -350,16 +350,15 @@ mod tests {
 
     #[test]
     fn parses_convert_command() {
-        let cli = Cli::try_parse_from(["docforge", "convert", "book.pdf", "--to", "epub"])
-            .expect("parse convert command");
-
-        assert!(matches!(
-            cli.command,
-            Commands::Convert {
-                to: ConvertFormat::Epub,
-                ..
-            }
-        ));
+        for (format, expected) in [
+            ("epub", ConvertFormat::Epub),
+            ("docx", ConvertFormat::Docx),
+            ("pdf", ConvertFormat::Pdf),
+        ] {
+            let cli = Cli::try_parse_from(["docforge", "convert", "book.pdf", "--to", format])
+                .expect("parse convert command");
+            assert!(matches!(cli.command, Commands::Convert { to, .. } if to == expected));
+        }
     }
 
     #[test]
@@ -370,10 +369,15 @@ mod tests {
     }
 
     #[test]
-    fn chooses_epub_extension_for_default_output() {
+    fn chooses_epub_and_docx_extensions_for_default_output() {
+        let input = Path::new("/tmp/book.pdf");
         assert_eq!(
-            default_output_path(Path::new("/tmp/book.pdf"), "epub"),
+            default_output_path(input, "epub"),
             PathBuf::from("/tmp/book.epub")
+        );
+        assert_eq!(
+            default_output_path(input, "docx"),
+            PathBuf::from("/tmp/book.docx")
         );
     }
 

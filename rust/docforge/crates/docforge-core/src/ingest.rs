@@ -229,5 +229,16 @@ mod tests {
         assert!(epub
             .windows(b"Hello DocForge".len())
             .any(|window| window == &b"Hello DocForge"[..]));
+
+        let docx = crate::docx::write_docx(&document).unwrap();
+        assert!(docx.starts_with(b"PK\x03\x04"));
+        let docx_path = dir.path().join("synthetic.docx");
+        std::fs::write(&docx_path, docx).unwrap();
+        let roundtrip = crate::docx::read_docx(&docx_path, "en").unwrap();
+        assert_eq!(roundtrip.page_count(), 1);
+        assert!(roundtrip.pages[0]
+            .blocks
+            .iter()
+            .any(|block| block.text.contains("Hello DocForge")));
     }
 }
