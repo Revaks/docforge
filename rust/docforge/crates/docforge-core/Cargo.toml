@@ -1,0 +1,15 @@
+[package]
+name = "docforge-core"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+image.workspace = true
+pdfium-render.workspace = true
+pdfium-bundled.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

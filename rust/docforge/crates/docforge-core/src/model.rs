@@ -1,0 +1,239 @@
+//! Модель документа. Координаты относительно страницы, начало слева сверху.
+use serde::{Deserialize, Serialize};
+pub const FORMAT_VERSION: u32 = 1;
+fn default_format_version() -> u32 {
+    FORMAT_VERSION
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BBox {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+impl BBox {
+    pub fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
+        Self {
+            x0: x0.min(x1),
+            y0: y0.min(y1),
+            x1: x0.max(x1),
+            y1: y0.max(y1),
+        }
+    }
+    pub fn width(&self) -> f32 {
+        (self.x1 - self.x0).max(0.)
+    }
+    pub fn height(&self) -> f32 {
+        (self.y1 - self.y0).max(0.)
+    }
+    pub fn area(&self) -> f32 {
+        self.width() * self.height()
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockKind {
+    Title,
+    Heading,
+    Paragraph,
+    List,
+    Quote,
+    Table,
+    Figure,
+    Footnote,
+    Caption,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Span {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub lang: Option<String>,
+    pub note_ref: Option<String>,
+}
+impl Span {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            bold: false,
+            italic: false,
+            lang: None,
+            note_ref: None,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    pub id: String,
+    pub kind: BlockKind,
+    pub text: String,
+    pub spans: Vec<Span>,
+    pub bbox: BBox,
+}
+impl Block {
+    pub fn stable_id(page_index: usize, ordinal: usize) -> String {
+        format!("p{page_index}-b{ordinal:03}")
+    }
+    pub fn new(
+        page_index: usize,
+        ordinal: usize,
+        kind: BlockKind,
+        text: impl Into<String>,
+        bbox: BBox,
+    ) -> Self {
+        let text = text.into();
+        Self {
+            id: Self::stable_id(page_index, ordinal),
+            kind,
+            spans: vec![Span::plain(text.clone())],
+            text,
+            bbox,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageRef {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+}
+impl ImageRef {
+    pub fn new(path: impl Into<String>, width: u32, height: u32) -> Self {
+        let p = path.into().replace('\\', "/");
+        Self {
+            path: p.strip_prefix("./").unwrap_or(&p).to_string(),
+            width,
+            height,
+        }
+    }
+}
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    pub source_path: Option<String>,
+    pub created_at: Option<String>,
+    pub page_count: usize,
+}
+impl Meta {
+    pub fn new(source_path: impl Into<String>, page_count: usize) -> Self {
+        Self {
+            source_path: Some(source_path.into()),
+            created_at: None,
+            page_count,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageSpec {
+    pub index: usize,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub blocks: Vec<Block>,
+    pub image: Option<ImageRef>,
+}
+impl PageSpec {
+    pub fn new(index: usize, width_pt: f32, height_pt: f32) -> Self {
+        Self {
+            index,
+            width_pt,
+            height_pt,
+            blocks: vec![],
+            image: None,
+        }
+    }
+}
+/// Единое промежуточное представление документа, JSON версии 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocumentSpec {
+    #[serde(default = "default_format_version")]
+    pub version: u32,
+    pub title: String,
+    pub author: String,
+    pub language: String,
+    pub pages: Vec<PageSpec>,
+    pub meta: Meta,
+}
+impl DocumentSpec {
+    pub fn new(title: impl Into<String>, language: impl Into<String>) -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            title: title.into(),
+            language: language.into(),
+            author: String::new(),
+            pages: vec![],
+            meta: Meta::default(),
+        }
+    }
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+    pub fn block_count(&self) -> usize {
+        self.pages.iter().map(|p| p.blocks.len()).sum()
+    }
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> DocumentSpec {
+        let mut doc = DocumentSpec::new("Тестовый документ", "ru");
+        doc.author = "DocForge".into();
+        let mut page = PageSpec::new(0, 595., 842.);
+        for (n, kind, text) in [
+            (0, BlockKind::Title, "Заголовок"),
+            (1, BlockKind::Paragraph, "Первый абзац"),
+        ] {
+            page.blocks
+                .push(Block::new(0, n, kind, text, BBox::new(0.1, 0.1, 0.9, 0.3)));
+        }
+        page.image = Some(ImageRef::new("img/page0.png", 1240, 1754));
+        doc.pages.push(page);
+        doc.meta = Meta::new("test.pdf", 1);
+        doc
+    }
+    #[test]
+    fn stable_id_is_positional_and_stable() {
+        assert_eq!(Block::stable_id(3, 7), "p3-b007");
+        assert_ne!(Block::stable_id(0, 1), Block::stable_id(1, 0));
+    }
+    #[test]
+    fn new_block_gets_stable_id_and_span() {
+        let b = &sample().pages[0].blocks[0];
+        assert_eq!(b.id, "p0-b000");
+        assert_eq!(b.spans, vec![Span::plain("Заголовок")]);
+    }
+    #[test]
+    fn bbox_normalizes_order_and_reports_geometry() {
+        let b = BBox::new(0.9, 0.5, 0.1, 0.2);
+        assert!((b.area() - 0.24).abs() < 1e-6);
+        assert_eq!((b.x0, b.y0), (0.1, 0.2));
+    }
+    #[test]
+    fn image_ref_normalizes_posix_path() {
+        assert_eq!(
+            ImageRef::new(".\\images\\page.png", 1, 1).path,
+            "images/page.png"
+        );
+    }
+    #[test]
+    fn json_roundtrip_is_stable() {
+        let d = sample();
+        let json = d.to_json().unwrap();
+        let p = DocumentSpec::from_json(&json).unwrap();
+        assert_eq!(p, d);
+        assert_eq!(p.to_json().unwrap(), json);
+    }
+    #[test]
+    fn document_reports_block_and_page_counts() {
+        assert_eq!((sample().page_count(), sample().block_count()), (1, 2));
+    }
+    #[test]
+    fn from_json_rejects_garbage() {
+        assert!(DocumentSpec::from_json("{{ bad").is_err());
+        assert!(DocumentSpec::from_json("\"string\"").is_err());
+    }
+}

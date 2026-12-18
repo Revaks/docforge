@@ -1,0 +1,17 @@
+[package]
+name = "docforge-server"
+version.workspace = true
+edition.workspace = true
+description = "Локальный HTTP-сервер DocForge"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+docforge-core = { path = "../docforge-core" }
+
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

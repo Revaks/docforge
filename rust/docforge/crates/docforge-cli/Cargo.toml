@@ -1,0 +1,16 @@
+[package]
+name = "docforge-cli"
+version.workspace = true
+edition.workspace = true
+description = "DocForge — интерфейс командной строки"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "docforge"
+path = "src/main.rs"
+
+[dependencies]
+docforge-server = { path = "../docforge-server" }
+
+clap.workspace = true
+tokio.workspace = true
