@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           status=0
-          cargo clippy --workspace --all-targets --locked -- -D warnings > clippy.log 2>&1 || status=$?
+          cargo clippy --quiet --workspace --all-targets --locked -- -D warnings > clippy.log 2>&1 || status=$?
           cat clippy.log
           if [ "$status" -ne 0 ]; then
             {
@@ -38,6 +38,10 @@ jobs:
             message=$(python3 - <<'PY'
           from pathlib import Path
           text = Path("clippy.log").read_text(errors="replace")
+          truncated = len(text) > 3000
+          text = text[-3000:]
+          if truncated:
+              text = "[last 3000 characters of clippy output]\n" + text
           print(text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
           PY
           )
