@@ -6,28 +6,43 @@
 продукт на Next.js: проект по брифу — standalone Rust (Cargo workspace, CLI +
 локальный axum-сервер). `nextjs-prototype/` остаётся справочником алгоритмов и UX.
 
-В текущей рабочей копии есть начальный вертикальный срез этапа 2:
+В текущей рабочей копии реализован начальный вертикальный срез этапа 2:
 
 - `docforge inspect <file> [--text]` читает текстовый слой PDF;
-- `extract_pdf` собирает страницы и абзацы в `DocumentSpec`;
+- `extract_pdf` собирает страницы и абзацы в `DocumentSpec`; эвристики для
+  двухколоночного чтения и простых табличных строк покрыты синтетическими тестами;
 - `docforge convert <file.pdf> --to epub|docx [--out path] [--lang und]` создаёт
   EPUB 3 или DOCX из PDF;
-- core API `read_docx(path, lang)` читает `word/document.xml` обратно в
-  `DocumentSpec`; `write_docx` создаёт OPC/ZIP32 пакет. Добавлены DOCX parser,
-  writer и roundtrip-тесты.
+- core API `read_docx(path, lang)` читает `word/document.xml` в `DocumentSpec`,
+  `write_docx` создаёт OPC/ZIP32 пакет; roundtrip покрывает блоки, списки,
+  таблицы, форматирование и переводы строк;
+- `docforge convert <file.docx> --to pdf` вызывает LibreOffice `soffice` с
+  ограничением ожидания 120 секунд и честной ошибкой/кодом 2, если программа
+  отсутствует; `docforge epub-check <file.epub>` запускает EPUBCheck аналогично.
 
-PDFium отдаёт текстовые сегменты, измеренные bbox и оценку font size; `extract_pdf`
-группирует сегменты в строки/абзацы и распознаёт простые заголовки и списки. Для
-страниц без usable geometry сохранён fallback с примерными bbox. Колонки, таблицы
-и сложное чтение порядка остаются ограничениями. EPUB не содержит встроенных
-изображений; каждая страница — отдельная глава. DOCX пока сохраняет только текст,
-основные типы блоков, bold/italic, простые списки и табличный текст; layout
-сворачивается в одну страницу с оценочными bbox. `convert --to pdf` и оставшиеся
-команды пока заглушки.
+PDFium отдаёт текстовые сегменты, измеренные bbox и оценку font size. Эвристики
+колонок требуют достаточно выраженного двухколоночного разрыва; таблица
+распознаётся только при повторяющихся коротких ячейках с выровненными координатами.
+Это начальные heuristics, не общий layout engine: сложные колонки, вложенные или
+смешанные таблицы и reading order остаются ограничениями. Для страниц без usable
+geometry сохранён fallback с примерными bbox. EPUB не содержит встроенных
+изображений; каждая страница — отдельная глава. DOCX layout сворачивается в одну
+страницу с оценочными bbox.
 
-**Проверяй каждый срез на Rust stable.** В среде, где подготовлены изменения,
-нет `rustc`, `cargo` и `rustfmt`, поэтому локальные команды недоступны. Выполни
-на машине с Rust stable:
+CLI e2e-тест создаёт синтетический PDF, конвертирует его в EPUB и DOCX, читает
+DOCX обратно, проверяет ZIP/XML и OPC-ссылки независимым Python stdlib validator,
+а также читает внешний DEFLATE DOCX. GitHub Actions готовит Python; Ubuntu job
+устанавливает LibreOffice и требует успешную DOCX → PDF конвертацию с проверкой
+выходного PDF, Windows проверяет честный optional-tool путь. EPUBCheck запускается,
+если найден; иначе независимая структурная/XML-проверка остаётся обязательной.
+
+Реального PDF/DOCX-образца в рабочем дереве нет. Поэтому synthetic/CI coverage
+не заменяет приёмку на реальном PDF и фактическую проверку DOCX в Word/LibreOffice.
+Этап 2 пока не считать принятым до реального документа и зелёного актуального CI.
+
+**Проверяй каждый срез на Rust stable.** В этой среде `rustc`, `cargo` и
+`rustfmt` отсутствуют, поэтому локальные Cargo-команды недоступны. Выполняй их
+через GitHub Actions либо на машине с Rust stable:
 
 ```sh
 cd rust/docforge
@@ -47,36 +62,37 @@ Ubuntu и Windows; количество `#[test]`-атрибутов не явл
 
 ### 1. Довести этап 2 — конвертеры
 
-1. **PDF layout:** базовая геометрия уже извлекается через text segments PDFium,
-   bbox переводятся из pt в `0..1`, строки группируются в абзацы, есть простые
-   эвристики заголовков/списков. Улучшить column detection, таблицы, multi-column
-   reading order и тесты на нескольких стилях/страницах; сохранить пустые страницы
-   (сканы) для отдельного OCR-процесса.
-2. **DOCX → `DocumentSpec` (initial implementation added):** `docx.rs` reads
-   `word/document.xml` from OPC ZIP with `quick-xml` (namespace prefixes are
-   ignored by local element name); it handles entities, STORE/DEFLATE, paragraph
-   styles, lists, bold/italic runs and flattened table cell text. Extend with
-   richer namespace validation, metadata, page/section breaks, footnotes and
-   media when needed; gracefully ignore absent optional parts.
-3. **`DocumentSpec` → DOCX (initial implementation added):** writer emits
-   `word/document.xml`, styles, numbering, relationships and `[Content_Types].xml`
-   in a ZIP32 package; basic title/heading/paragraph/list/quote/table/caption/
-   footnote and bold/italic are represented. Roundtrip/parser/error tests exist;
-   validate via CI and improve against real Word/LibreOffice documents.
-4. **CLI:** `convert --to docx` now runs PDF → `DocumentSpec` → DOCX. For
-   `docx → pdf` call LibreOffice headless through `Command`, with timeout/clear
-   errors and exit code 2 when `soffice` is missing. Do not interpolate a shell
-   command or send files over the network.
-5. **EPUB-проверка:** прогнать созданный архив через `unzip -t` и, если доступен,
-   `epubcheck`; проверить generated XML парсером, `mimetype` в первой записи STORE,
-   ссылки manifest/spine и escaping. Если найдены ошибки, добавить регрессионные
-   тесты. Решить, оставлять ли внутренний ZIP writer или заменить его на `zip`
-   crate, не меняя EPUB API.
-6. **Приёмка этапа:** core smoke test now runs a synthetic searchable PDF through
-   `DocumentSpec` → EPUB and DOCX, and DOCX is read back; DOCX roundtrip/parser
-   unit tests cover block kinds and formatting. Remaining: command-line end-to-end
-   conversion coverage, verify archives/XML with an independent tool, run optional
-   EPUBCheck, and keep `rust/docforge/README.md` current.
+1. **PDF layout:** PDFium text segments дают bbox в pt; `extract.rs` нормализует
+   их в `0..1`, группирует строки/абзацы и распознаёт базовые заголовки/списки.
+   Добавлены начальные эвристики двух колонок и коротких повторяющихся таблиц с
+   unit-тестами. Проверить на разных реальных макетах; алгоритм не поддерживает
+   произвольные/вложенные таблицы и сложное чередование колонок.
+2. **DOCX → `DocumentSpec`:** `docx.rs` читает `word/document.xml` из OPC ZIP
+   через `quick-xml`; поддержаны XML references, STORE/DEFLATE, paragraph styles,
+   lists, bold/italic runs и табличный текст. DOCX превращается в одну flow-page
+   с оценочными bbox. Metadata, images, footnotes и сложная структура пока не
+   поддерживаются; namespace проверяется по local name, а не URI.
+3. **`DocumentSpec` → DOCX:** writer выдаёт `word/document.xml`, styles, numbering,
+   relationships и `[Content_Types].xml` в ZIP32; базовые block kinds, таблицы,
+   bold/italic и `w:br`/`w:tab` представлены. Roundtrip покрыт unit-тестом;
+   independent XML/ZIP/OPC relationship проверки находятся в CLI e2e. Проверить
+   открытие и roundtrip на реальном DOCX в LibreOffice/Word.
+4. **CLI:** PDF → EPUB/DOCX работает через `DocumentSpec`; DOCX → PDF запускает
+   `soffice --headless --convert-to pdf` без shell interpolation, ограничивает
+   ожидание 120 сек и возвращает код 2, если программа отсутствует. Реальная
+   конвертация обязательна в Linux CI (Ubuntu устанавливает LibreOffice); Windows
+   тестирует корректный успех либо честную ошибку отсутствующего инструмента.
+5. **EPUB-проверка:** `epub-check` вызывает установленный EPUBCheck с timeout и
+   кодом 2 при отсутствии. CLI e2e обязателен независимо: Python stdlib проверяет
+   CRC ZIP, `mimetype` первой записью STORE, XML/XHTML, manifest/spine и ссылки
+   навигации. EPUBCheck остаётся optional в окружениях, где не установлен.
+6. **Приёмка этапа:** synthetic PDF → EPUB/DOCX → DOCX readback и independent
+   checks добавлены в CLI e2e; Ubuntu CI проверяет открытие DOCX через реальный
+   LibreOffice DOCX → PDF. Остаются реальная PDF-файл/проверка выхода на нём,
+   проверка DOCX на реальном Word/LibreOffice документе, финальный актуальный CI и
+   соответствующие результаты EPUBCheck либо независимой ручной проверки. До
+   этого не помечать этап 2 завершённым; README и `docs/RUST_STATUS.md` синхронно
+   обновить после результатов.
 
 Для PDF алгоритма можно читать `nextjs-prototype/src/lib/pdf-read.ts`; DOCX/EPUB
 ориентиры — `docx-read.ts`, `docx-write.ts`, `epub-write.ts`. Переносить нужно

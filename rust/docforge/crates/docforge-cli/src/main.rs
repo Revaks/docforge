@@ -2,11 +2,120 @@
 
 //! Интерфейс командной строки DocForge.
 
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use docforge_core::{extract_pdf, page_texts, write_docx, write_epub, IngestError};
+
+const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
+const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(50);
+static TEMP_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ExternalToolError {
+    NotFound,
+    Failed(Option<i32>),
+    TimedOut,
+    Io(String),
+    OutputMissing(PathBuf),
+}
+
+impl fmt::Display for ExternalToolError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => formatter.write_str("программа не найдена в PATH"),
+            Self::Failed(Some(code)) => write!(formatter, "процесс завершился с кодом {code}"),
+            Self::Failed(None) => formatter.write_str("процесс завершился без кода успеха"),
+            Self::TimedOut => formatter.write_str("истекло время ожидания"),
+            Self::Io(message) => formatter.write_str(message),
+            Self::OutputMissing(path) => {
+                write!(
+                    formatter,
+                    "ожидаемый выходной файл не создан: {}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+struct TempDirectory(PathBuf);
+
+impl TempDirectory {
+    fn create(prefix: &str) -> std::io::Result<Self> {
+        for _ in 0..100 {
+            let sequence = TEMP_DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("{prefix}-{}-{sequence}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "unable to allocate a unique temporary directory",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_external_command(command: &mut Command, timeout: Duration) -> Result<(), ExternalToolError> {
+    command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ExternalToolError::NotFound
+        } else {
+            ExternalToolError::Io(error.to_string())
+        }
+    })?;
+    let started = Instant::now();
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(ExternalToolError::Failed(status.code())),
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ExternalToolError::TimedOut);
+            }
+            Ok(None) => thread::sleep(COMMAND_POLL_INTERVAL),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ExternalToolError::Io(error.to_string()));
+            }
+        }
+    }
+}
+
+fn report_external_tool_error(tool: &str, error: ExternalToolError) -> ExitCode {
+    if error == ExternalToolError::NotFound {
+        eprintln!("Ошибка: программа «{tool}» не найдена в PATH.");
+        ExitCode::from(2)
+    } else {
+        eprintln!("Ошибка запуска {tool}: {error}");
+        ExitCode::FAILURE
+    }
+}
 
 /// DocForge — локальная работа с документами.
 #[derive(Debug, Parser)]
@@ -25,7 +134,7 @@ struct Cli {
 enum Commands {
     /// Конвертировать документ.
     Convert {
-        /// Исходный PDF-файл.
+        /// PDF для EPUB/DOCX или DOCX для PDF.
         file: PathBuf,
 
         /// Выходной формат.
@@ -36,7 +145,7 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
 
-        /// Разрешение для растровых конвертеров (для PDF → EPUB не используется).
+        /// Разрешение для будущих растровых конвертеров (сейчас не используется).
         #[arg(long, default_value_t = 200)]
         dpi: u16,
 
@@ -138,7 +247,7 @@ fn not_implemented(command: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn validate_pdf_input(path: &Path) -> Result<(), ExitCode> {
+fn validate_input_file(path: &Path, extension: &str) -> Result<(), ExitCode> {
     match path.try_exists() {
         Ok(true) => {}
         Ok(false) => {
@@ -153,24 +262,28 @@ fn validate_pdf_input(path: &Path) -> Result<(), ExitCode> {
 
     if !path.is_file() {
         eprintln!(
-            "Ошибка: ожидается PDF-файл, получен не файл: {}",
+            "Ошибка: ожидается файл .{extension}, получен не файл: {}",
             path.display()
         );
         return Err(ExitCode::from(3));
     }
     if !path
         .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(extension))
     {
         eprintln!(
-            "Ошибка: поддерживается только входной PDF-файл: {}",
+            "Ошибка: ожидается входной файл .{extension}: {}",
             path.display()
         );
         return Err(ExitCode::from(3));
     }
 
     Ok(())
+}
+
+fn validate_pdf_input(path: &Path) -> Result<(), ExitCode> {
+    validate_input_file(path, "pdf")
 }
 
 fn report_ingest_error(error: IngestError) -> ExitCode {
@@ -183,6 +296,75 @@ fn report_ingest_error(error: IngestError) -> ExitCode {
     ExitCode::from(code)
 }
 
+fn convert_docx_to_pdf_with_program(
+    input: &Path,
+    output: &Path,
+    program: &OsStr,
+    timeout: Duration,
+) -> Result<(), ExternalToolError> {
+    let temporary = TempDirectory::create("docforge-soffice")
+        .map_err(|error| ExternalToolError::Io(error.to_string()))?;
+    let mut command = Command::new(program);
+    command
+        .arg("--headless")
+        .arg("--convert-to")
+        .arg("pdf")
+        .arg("--outdir")
+        .arg(temporary.path())
+        .arg(input);
+    run_external_command(&mut command, timeout)?;
+
+    let mut generated =
+        temporary.path().join(input.file_name().ok_or_else(|| {
+            ExternalToolError::Io("DOCX input path has no file name".to_string())
+        })?);
+    generated.set_extension("pdf");
+    if !generated.is_file() {
+        return Err(ExternalToolError::OutputMissing(generated));
+    }
+    fs::copy(&generated, output).map_err(|error| ExternalToolError::Io(error.to_string()))?;
+    Ok(())
+}
+
+fn run_docx_to_pdf(input: &Path, output: Option<PathBuf>) -> ExitCode {
+    if let Err(code) = validate_input_file(input, "docx") {
+        return code;
+    }
+    let output = output.unwrap_or_else(|| default_output_path(input, "pdf"));
+    if paths_refer_to_same_file(input, &output) {
+        eprintln!("Ошибка: выходной файл не должен перезаписывать исходный DOCX.");
+        return ExitCode::from(3);
+    }
+
+    match convert_docx_to_pdf_with_program(
+        input,
+        &output,
+        OsStr::new("soffice"),
+        EXTERNAL_TOOL_TIMEOUT,
+    ) {
+        Ok(()) => {
+            println!("PDF создан: {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => report_external_tool_error("LibreOffice (soffice)", error),
+    }
+}
+
+fn run_epub_check(input: &Path) -> ExitCode {
+    if let Err(code) = validate_input_file(input, "epub") {
+        return code;
+    }
+    let mut command = Command::new("epubcheck");
+    command.arg(input);
+    match run_external_command(&mut command, EXTERNAL_TOOL_TIMEOUT) {
+        Ok(()) => {
+            println!("EPUBCheck: ошибок не найдено.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => report_external_tool_error("EPUBCheck (epubcheck)", error),
+    }
+}
+
 fn run_convert(
     input: &Path,
     target: ConvertFormat,
@@ -190,7 +372,7 @@ fn run_convert(
     language: &str,
 ) -> ExitCode {
     if matches!(target, ConvertFormat::Pdf) {
-        return not_implemented("convert --to pdf");
+        return run_docx_to_pdf(input, output);
     }
 
     if let Err(code) = validate_pdf_input(input) {
@@ -326,7 +508,7 @@ async fn main() -> ExitCode {
 
         Commands::Edit { .. } => not_implemented("edit"),
 
-        Commands::EpubCheck { .. } => not_implemented("epub-check"),
+        Commands::EpubCheck { file } => run_epub_check(&file),
 
         Commands::Ui { port } => match docforge_server::run(port).await {
             Ok(()) => ExitCode::SUCCESS,
@@ -379,6 +561,10 @@ mod tests {
             default_output_path(input, "docx"),
             PathBuf::from("/tmp/book.docx")
         );
+        assert_eq!(
+            default_output_path(Path::new("/tmp/book.docx"), "pdf"),
+            PathBuf::from("/tmp/book.pdf")
+        );
     }
 
     #[test]
@@ -391,5 +577,46 @@ mod tests {
     fn ui_uses_default_port() {
         let cli = Cli::try_parse_from(["docforge", "ui"]).expect("parse ui command");
         assert!(matches!(cli.command, Commands::Ui { port: 8765 }));
+    }
+
+    #[test]
+    fn missing_external_program_is_reported_explicitly() {
+        let path = std::env::temp_dir().join(format!(
+            "docforge-missing-tool-{}-{}",
+            std::process::id(),
+            TEMP_DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut command = Command::new(path);
+        assert_eq!(
+            run_external_command(&mut command, Duration::from_secs(1)),
+            Err(ExternalToolError::NotFound)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn libreoffice_receives_path_arguments_without_shell_interpolation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = TempDirectory::create("docforge-soffice-test").unwrap();
+        let input = temporary.path().join("document.v2 with spaces.docx");
+        let output = temporary.path().join("output with spaces.pdf");
+        let program = temporary.path().join("fake soffice");
+        fs::write(&input, b"test DOCX").unwrap();
+        fs::write(
+            &program,
+            "#!/bin/sh\noutdir=\ninput=\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--outdir\" ]; then shift; outdir=\"$1\"; else input=\"$1\"; fi\n  shift\ndone\nfilename=${input##*/}\nfilename=${filename%.docx}\nprintf 'fake PDF bytes' > \"$outdir/$filename.pdf\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+        convert_docx_to_pdf_with_program(
+            &input,
+            &output,
+            program.as_os_str(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(fs::read(output).unwrap(), b"fake PDF bytes");
     }
 }

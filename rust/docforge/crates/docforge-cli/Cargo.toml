@@ -15,3 +15,6 @@ docforge-server = { path = "../docforge-server" }
 
 clap.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

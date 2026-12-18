@@ -367,6 +367,7 @@ dependencies = [
  "clap",
  "docforge-core",
  "docforge-server",
+ "tempfile",
  "tokio",
 ]
 

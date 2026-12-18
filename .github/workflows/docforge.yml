@@ -21,6 +21,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install LibreOffice for DOCX acceptance
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libreoffice-writer
       - run: cargo fmt --all --check
       - name: Run clippy
         shell: bash
@@ -35,7 +43,7 @@ jobs:
               cat clippy.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            diagnostics=$(python3 - <<'PY'
+            diagnostics=$(python - <<'PY'
           from pathlib import Path
           text = Path("clippy.log").read_text(errors="replace")
           chunk_size = 2500
@@ -51,6 +59,8 @@ jobs:
           exit "$status"
       - name: Run tests
         shell: bash
+        env:
+          DOCFORGE_REQUIRE_LIBREOFFICE: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: |
           status=0
           cargo test --workspace --locked > test.log 2>&1 || status=$?
@@ -62,7 +72,7 @@ jobs:
               cat test.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            diagnostics=$(python3 - <<'PY'
+            diagnostics=$(python - <<'PY'
           from pathlib import Path
           text = Path("test.log").read_text(errors="replace")
           chunk_size = 2500

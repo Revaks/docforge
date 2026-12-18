@@ -12,6 +12,8 @@ use crate::model::{BBox, Block, BlockKind, DocumentSpec, Meta, PageSpec};
 const PARAGRAPH_GAP_FACTOR: f32 = 0.8;
 const INDENT_CHANGE_FACTOR: f32 = 1.6;
 const LINE_CENTER_TOLERANCE_FACTOR: f32 = 0.35;
+const COLUMN_SPLIT_GAP_FACTOR: f32 = 2.5;
+const TABLE_CELL_GAP_FACTOR: f32 = 2.5;
 
 #[derive(Debug, Clone)]
 struct TextLine {
@@ -86,7 +88,7 @@ pub fn document_from_page_texts(
             if lines.is_empty() {
                 estimated_blocks(source_page)
             } else {
-                blocks_from_lines(&lines, source_page.index)
+                blocks_from_lines(&lines, source_page.index, source_page.width_pt)
             }
         };
 
@@ -185,9 +187,12 @@ fn center_y_item(item: &TextItem) -> f32 {
 }
 
 fn same_line(line: &TextLine, item: &TextItem) -> bool {
-    let tolerance =
-        (line.font_size_pt.min(positive_font_size(item)) * LINE_CENTER_TOLERANCE_FACTOR).max(1.0);
-    (center_y(line) - center_y_item(item)).abs() <= tolerance
+    let font_size = line.font_size_pt.min(positive_font_size(item));
+    let vertical_tolerance = (font_size * LINE_CENTER_TOLERANCE_FACTOR).max(1.0);
+    let horizontal_gap = item.x0_pt - line.x1_pt;
+    let maximum_inline_gap = font_size * COLUMN_SPLIT_GAP_FACTOR;
+    (center_y(line) - center_y_item(item)).abs() <= vertical_tolerance
+        && horizontal_gap <= maximum_inline_gap
 }
 
 fn append_segment(line: &mut TextLine, item: &TextItem, text: &str) {
@@ -221,17 +226,26 @@ fn positive_font_size(item: &TextItem) -> f32 {
     }
 }
 
-fn blocks_from_lines(lines: &[TextLine], page_index: usize) -> Vec<ExtractedBlock> {
+fn blocks_from_lines(
+    lines: &[TextLine],
+    page_index: usize,
+    page_width_pt: f32,
+) -> Vec<ExtractedBlock> {
     let body_size = median(
         &lines
             .iter()
             .map(|line| line.font_size_pt)
             .collect::<Vec<_>>(),
     );
+    if let Some(table) = table_block(lines, body_size) {
+        return vec![table];
+    }
+
+    let lines = reading_order(lines, page_width_pt);
     let mut blocks = Vec::new();
     let mut paragraph: Option<TextLine> = None;
 
-    for (index, line) in lines.iter().cloned().enumerate() {
+    for (index, line) in lines.into_iter().enumerate() {
         let is_title = page_index == 0 && index == 0 && line.font_size_pt >= body_size * 1.5;
         let is_heading = line.font_size_pt >= body_size * 1.25;
         let list_text = list_item_text(&line.text);
@@ -274,6 +288,184 @@ fn blocks_from_lines(lines: &[TextLine], page_index: usize) -> Vec<ExtractedBloc
 
     flush_paragraph(&mut paragraph, &mut blocks);
     blocks
+}
+
+fn reading_order(lines: &[TextLine], page_width_pt: f32) -> Vec<TextLine> {
+    let boundary = match column_boundary(lines, page_width_pt) {
+        Some(boundary) => boundary,
+        None => {
+            let mut lines = lines.to_vec();
+            lines.sort_by(|left, right| {
+                center_y(left)
+                    .total_cmp(&center_y(right))
+                    .then_with(|| left.x0_pt.total_cmp(&right.x0_pt))
+            });
+            return lines;
+        }
+    };
+
+    let mut chronological = lines.to_vec();
+    chronological.sort_by(|left, right| {
+        center_y(left)
+            .total_cmp(&center_y(right))
+            .then_with(|| left.x0_pt.total_cmp(&right.x0_pt))
+    });
+    let mut ordered = Vec::with_capacity(lines.len());
+    let mut left_column = Vec::new();
+    let mut right_column = Vec::new();
+
+    for line in chronological {
+        if line.x0_pt < boundary && line.x1_pt > boundary {
+            flush_column_band(&mut left_column, &mut right_column, &mut ordered);
+            ordered.push(line);
+        } else if line.x1_pt <= boundary {
+            left_column.push(line);
+        } else {
+            right_column.push(line);
+        }
+    }
+    flush_column_band(&mut left_column, &mut right_column, &mut ordered);
+    ordered
+}
+
+fn flush_column_band(
+    left_column: &mut Vec<TextLine>,
+    right_column: &mut Vec<TextLine>,
+    ordered: &mut Vec<TextLine>,
+) {
+    let by_vertical_position = |left: &TextLine, right: &TextLine| {
+        center_y(left)
+            .total_cmp(&center_y(right))
+            .then_with(|| left.x0_pt.total_cmp(&right.x0_pt))
+    };
+    left_column.sort_by(by_vertical_position);
+    right_column.sort_by(by_vertical_position);
+    ordered.append(left_column);
+    ordered.append(right_column);
+}
+
+fn column_boundary(lines: &[TextLine], page_width_pt: f32) -> Option<f32> {
+    if lines.len() < 4 || !page_width_pt.is_finite() || page_width_pt <= 0.0 {
+        return None;
+    }
+    let minimum = page_width_pt * 0.35;
+    let maximum = page_width_pt * 0.65;
+    let mut edges = lines
+        .iter()
+        .flat_map(|line| [line.x0_pt, line.x1_pt])
+        .filter(|edge| edge.is_finite() && *edge >= minimum && *edge <= maximum)
+        .collect::<Vec<_>>();
+    edges.sort_by(f32::total_cmp);
+    edges.dedup_by(|left, right| (*left - *right).abs() < 0.5);
+
+    let mut candidates = vec![(minimum + maximum) / 2.0];
+    candidates.extend(
+        edges
+            .windows(2)
+            .filter_map(|pair| (pair[1] - pair[0] > 1.0).then_some((pair[0] + pair[1]) / 2.0)),
+    );
+
+    let mut best: Option<(i32, f32)> = None;
+    for boundary in candidates {
+        let (mut left, mut right, mut spanning) = (0_i32, 0_i32, 0_i32);
+        for line in lines {
+            if line.x1_pt <= boundary {
+                left += 1;
+            } else if line.x0_pt >= boundary {
+                right += 1;
+            } else {
+                spanning += 1;
+            }
+        }
+        let side_count = left + right;
+        if left < 2 || right < 2 || side_count * 100 < lines.len() as i32 * 60 {
+            continue;
+        }
+        let score = left.min(right) * 100 + side_count * 10 - spanning * 20;
+        if best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, boundary));
+        }
+    }
+    best.map(|(_, boundary)| boundary)
+}
+
+fn table_block(lines: &[TextLine], body_size: f32) -> Option<ExtractedBlock> {
+    if lines.len() < 6 || !body_size.is_finite() || body_size <= 0.0 {
+        return None;
+    }
+    let mut rows: Vec<Vec<&TextLine>> = Vec::new();
+    let tolerance = (body_size * LINE_CENTER_TOLERANCE_FACTOR).max(1.0);
+    for line in lines {
+        if let Some(row) = rows.last_mut() {
+            if (center_y(row[0]) - center_y(line)).abs() <= tolerance {
+                row.push(line);
+                continue;
+            }
+        }
+        rows.push(vec![line]);
+    }
+    if rows.len() < 3 {
+        return None;
+    }
+    let column_count = rows[0].len();
+    if column_count < 2 || rows.iter().any(|row| row.len() != column_count) {
+        return None;
+    }
+    if rows.iter().flatten().any(|cell| {
+        let text = cell.text.trim();
+        text.is_empty() || text.chars().count() > 28 || text.split_whitespace().count() > 6
+    }) {
+        return None;
+    }
+
+    let reference_starts = rows[0].iter().map(|cell| cell.x0_pt).collect::<Vec<_>>();
+    for row in &rows {
+        for (column, cell) in row.iter().enumerate() {
+            if (cell.x0_pt - reference_starts[column]).abs() > body_size * 2.0 {
+                return None;
+            }
+        }
+        for pair in row.windows(2) {
+            if pair[1].x0_pt - pair[0].x1_pt < body_size * TABLE_CELL_GAP_FACTOR {
+                return None;
+            }
+        }
+    }
+
+    let text = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.text.trim())
+                .collect::<Vec<_>>()
+                .join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let x0_pt = lines
+        .iter()
+        .map(|line| line.x0_pt)
+        .fold(f32::INFINITY, f32::min);
+    let y0_pt = lines
+        .iter()
+        .map(|line| line.y0_pt)
+        .fold(f32::INFINITY, f32::min);
+    let x1_pt = lines
+        .iter()
+        .map(|line| line.x1_pt)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let y1_pt = lines
+        .iter()
+        .map(|line| line.y1_pt)
+        .fold(f32::NEG_INFINITY, f32::max);
+    Some(ExtractedBlock {
+        kind: BlockKind::Table,
+        text,
+        x0_pt,
+        y0_pt,
+        x1_pt,
+        y1_pt,
+    })
 }
 
 fn flush_paragraph(paragraph: &mut Option<TextLine>, blocks: &mut Vec<ExtractedBlock>) {
@@ -567,5 +759,47 @@ mod tests {
         assert_eq!(document.pages[0].blocks[0].text, "Book title");
         assert_eq!(document.pages[1].blocks[0].kind, BlockKind::Heading);
         assert_eq!(document.pages[1].blocks[0].text, "Section heading");
+    }
+
+    #[test]
+    fn orders_two_column_pages_by_column_and_keeps_full_width_title_first() {
+        let mut page = page(0, "");
+        page.width_pt = 600.0;
+        page.height_pt = 800.0;
+        page.items = vec![
+            item("Two columns", 40.0, 20.0, 560.0, 40.0, 20.0),
+            item("Left column starts", 40.0, 80.0, 240.0, 88.0, 10.0),
+            item("Right column starts", 360.0, 80.0, 560.0, 88.0, 10.0),
+            item("Left column ends", 40.0, 92.0, 240.0, 100.0, 10.0),
+            item("Right column ends", 360.0, 92.0, 560.0, 100.0, 10.0),
+        ];
+
+        let document = document_from_page_texts(Path::new("columns.pdf"), &[page], "en");
+        let blocks = &document.pages[0].blocks;
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].kind, BlockKind::Title);
+        assert_eq!(blocks[1].text, "Left column starts Left column ends");
+        assert_eq!(blocks[2].text, "Right column starts Right column ends");
+    }
+
+    #[test]
+    fn groups_repeated_aligned_short_cells_as_a_table() {
+        let mut page = page(0, "");
+        page.width_pt = 600.0;
+        page.height_pt = 800.0;
+        page.items = vec![
+            item("Name", 40.0, 100.0, 100.0, 108.0, 10.0),
+            item("Qty", 360.0, 100.0, 400.0, 108.0, 10.0),
+            item("Item A", 40.0, 120.0, 100.0, 128.0, 10.0),
+            item("10", 360.0, 120.0, 380.0, 128.0, 10.0),
+            item("Item B", 40.0, 140.0, 100.0, 148.0, 10.0),
+            item("5", 360.0, 140.0, 370.0, 148.0, 10.0),
+        ];
+
+        let document = document_from_page_texts(Path::new("table.pdf"), &[page], "en");
+        let blocks = &document.pages[0].blocks;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].kind, BlockKind::Table);
+        assert_eq!(blocks[0].text, "Name\tQty\nItem A\t10\nItem B\t5");
     }
 }

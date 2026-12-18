@@ -21,6 +21,7 @@ const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main
 const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CT_NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const OFFICE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MAX_DOCUMENT_XML_SIZE: usize = 128 * 1024 * 1024;
 
 /// Errors returned while reading or writing a DOCX package.
 #[derive(Debug, Error)]
@@ -497,9 +498,35 @@ fn write_run(output: &mut String, text: &str, bold: bool, italic: bool) {
         }
         output.push_str("</w:rPr>");
     }
+
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut segment = String::new();
+    for character in normalized.chars() {
+        match character {
+            '\n' | '\t' => {
+                if !segment.is_empty() {
+                    write_text_node(output, &segment);
+                    segment.clear();
+                }
+                output.push_str(if character == '\n' {
+                    "<w:br/>"
+                } else {
+                    "<w:tab/>"
+                });
+            }
+            _ => segment.push(character),
+        }
+    }
+    if !segment.is_empty() {
+        write_text_node(output, &segment);
+    }
+    output.push_str("</w:r>");
+}
+
+fn write_text_node(output: &mut String, text: &str) {
     output.push_str("<w:t xml:space=\"preserve\">");
     output.push_str(&escape_xml(text));
-    output.push_str("</w:t></w:r>");
+    output.push_str("</w:t>");
 }
 
 fn write_table(output: &mut String, text: &str) {
@@ -747,16 +774,41 @@ fn read_zip_entry(archive: &[u8], wanted: &str) -> Result<Option<Vec<u8>>, DocxE
             .ok_or_else(|| DocxError::Archive("entry-name range overflow".into()))?;
         let name = checked_slice(archive, name_start, name_end)?;
         if name == wanted.as_bytes() {
+            if uncompressed_size > MAX_DOCUMENT_XML_SIZE || compressed_size > MAX_DOCUMENT_XML_SIZE
+            {
+                return Err(DocxError::Archive(format!(
+                    "{wanted} exceeds the supported uncompressed size"
+                )));
+            }
             if flags & 1 != 0 {
                 return Err(DocxError::Archive(
                     "encrypted entries are unsupported".into(),
                 ));
             }
             ensure_signature(archive, local_offset, b"PK\x03\x04")?;
+            let local_flags = read_u16(archive, local_offset + 6)?;
+            let local_method = read_u16(archive, local_offset + 8)?;
+            if local_flags != flags || local_method != method {
+                return Err(DocxError::Archive(
+                    "local and central entry headers disagree".into(),
+                ));
+            }
             let local_name_len = usize::from(read_u16(archive, local_offset + 26)?);
             let local_extra_len = usize::from(read_u16(archive, local_offset + 28)?);
-            let data_start = local_offset
-                .checked_add(30 + local_name_len + local_extra_len)
+            let local_name_start = local_offset
+                .checked_add(30)
+                .ok_or_else(|| DocxError::Archive("local entry range overflow".into()))?;
+            let local_name_end = local_name_start
+                .checked_add(local_name_len)
+                .ok_or_else(|| DocxError::Archive("local entry name range overflow".into()))?;
+            let local_name = checked_slice(archive, local_name_start, local_name_end)?;
+            if local_name != name {
+                return Err(DocxError::Archive(
+                    "local and central entry names disagree".into(),
+                ));
+            }
+            let data_start = local_name_end
+                .checked_add(local_extra_len)
                 .ok_or_else(|| DocxError::Archive("local entry range overflow".into()))?;
             let data_end = data_start
                 .checked_add(compressed_size)
@@ -765,9 +817,15 @@ fn read_zip_entry(archive: &[u8], wanted: &str) -> Result<Option<Vec<u8>>, DocxE
             let result = match method {
                 0 => data.to_vec(),
                 8 => {
-                    let mut decoder = DeflateDecoder::new(data);
+                    let mut decoder =
+                        DeflateDecoder::new(data).take(MAX_DOCUMENT_XML_SIZE as u64 + 1);
                     let mut decoded = Vec::with_capacity(uncompressed_size);
                     decoder.read_to_end(&mut decoded)?;
+                    if decoded.len() > MAX_DOCUMENT_XML_SIZE {
+                        return Err(DocxError::Archive(
+                            "decompressed document part exceeds the supported size".into(),
+                        ));
+                    }
                     decoded
                 }
                 _ => {
@@ -855,6 +913,7 @@ mod tests {
             (5, BlockKind::Table, "left\tright\nup\tdown"),
             (6, BlockKind::Caption, "Figure caption"),
             (7, BlockKind::Footnote, "Footnote text"),
+            (8, BlockKind::Paragraph, "line one\nline two\tend"),
         ] {
             page.blocks.push(Block::new(
                 0,
