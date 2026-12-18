@@ -22,6 +22,21 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run clippy
+        shell: bash
+        run: |
+          status=0
+          cargo clippy --workspace --all-targets --locked -- -D warnings > clippy.log 2>&1 || status=$?
+          cat clippy.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Clippy diagnostics'
+              echo '```text'
+              cat clippy.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          rm -f clippy.log
+          exit "$status"
       - run: cargo test --workspace --locked
       - run: cargo run --locked -p docforge-cli -- --help
