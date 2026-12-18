@@ -348,6 +348,26 @@ fn parse_document_xml(
                     run.text.push_str(&text);
                 }
             }
+            Event::GeneralRef(reference) if parser.in_text => {
+                let value = if let Some(character) = reference
+                    .resolve_char_ref()
+                    .map_err(|error| DocxError::Xml(error.to_string()))?
+                {
+                    character.to_string()
+                } else {
+                    let entity = reference
+                        .decode()
+                        .map_err(|error| DocxError::Xml(error.to_string()))?;
+                    quick_xml::escape::resolve_predefined_entity(&entity)
+                        .map(str::to_owned)
+                        .ok_or_else(|| {
+                            DocxError::Xml(format!("unknown XML entity reference &{entity};"))
+                        })?
+                };
+                if let Some(run) = parser.run.as_mut() {
+                    run.text.push_str(&value);
+                }
+            }
             Event::CData(text) if parser.in_text => {
                 let text = text
                     .decode()
@@ -867,10 +887,13 @@ mod tests {
 
     #[test]
     fn parser_is_namespace_prefix_independent_and_decodes_entities() {
-        let xml = br#"<?xml version="1.0"?><d:document xmlns:d="urn:word"><d:body><d:p><d:pPr><d:pStyle d:val="Heading2"/></d:pPr><d:r><d:t>Fish &amp; Chips</d:t></d:r></d:p></d:body></d:document>"#;
+        let xml = br#"<?xml version="1.0"?><d:document xmlns:d="urn:word"><d:body><d:p><d:pPr><d:pStyle d:val="Heading2"/></d:pPr><d:r><d:t>Fish &amp; Chips &#x1F41F; &lt;ok&gt; &quot;x&quot; &apos;y&apos;</d:t></d:r></d:p></d:body></d:document>"#;
         let document = parse_document_xml(Path::new("custom.docx"), xml, "en").unwrap();
         assert_eq!(document.pages[0].blocks[0].kind, BlockKind::Heading);
-        assert_eq!(document.pages[0].blocks[0].text, "Fish & Chips");
+        assert_eq!(
+            document.pages[0].blocks[0].text,
+            "Fish & Chips 🐟 <ok> \"x\" 'y'"
+        );
     }
 
     #[test]
