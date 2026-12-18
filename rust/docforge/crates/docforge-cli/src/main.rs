@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use docforge_core::{extract_pdf, page_texts, write_epub, IngestError};
+use docforge_core::{extract_pdf, page_texts, write_docx, write_epub, IngestError};
 
 /// DocForge — локальная работа с документами.
 #[derive(Debug, Parser)]
@@ -189,17 +189,20 @@ fn run_convert(
     output: Option<PathBuf>,
     language: &str,
 ) -> ExitCode {
-    match target {
-        ConvertFormat::Epub => {}
-        ConvertFormat::Docx => return not_implemented("convert --to docx"),
-        ConvertFormat::Pdf => return not_implemented("convert --to pdf"),
+    if matches!(target, ConvertFormat::Pdf) {
+        return not_implemented("convert --to pdf");
     }
 
     if let Err(code) = validate_pdf_input(input) {
         return code;
     }
 
-    let output = output.unwrap_or_else(|| default_output_path(input, "epub"));
+    let extension = match target {
+        ConvertFormat::Epub => "epub",
+        ConvertFormat::Docx => "docx",
+        ConvertFormat::Pdf => unreachable!("PDF output returned above"),
+    };
+    let output = output.unwrap_or_else(|| default_output_path(input, extension));
     if paths_refer_to_same_file(input, &output) {
         eprintln!("Ошибка: выходной файл не должен перезаписывать исходный PDF.");
         return ExitCode::from(3);
@@ -209,19 +212,29 @@ fn run_convert(
         Ok(document) => document,
         Err(error) => return report_ingest_error(error),
     };
-    let bytes = match write_epub(&document) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!("Ошибка сборки EPUB: {error}");
-            return ExitCode::FAILURE;
-        }
+    let (format_name, bytes) = match target {
+        ConvertFormat::Epub => match write_epub(&document) {
+            Ok(bytes) => ("EPUB", bytes),
+            Err(error) => {
+                eprintln!("Ошибка сборки EPUB: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+        ConvertFormat::Docx => match write_docx(&document) {
+            Ok(bytes) => ("DOCX", bytes),
+            Err(error) => {
+                eprintln!("Ошибка сборки DOCX: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+        ConvertFormat::Pdf => unreachable!("PDF output returned above"),
     };
     if let Err(error) = std::fs::write(&output, bytes) {
         eprintln!("Ошибка записи «{}»: {error}", output.display());
         return ExitCode::FAILURE;
     }
 
-    println!("EPUB создан: {}", output.display());
+    println!("{format_name} создан: {}", output.display());
     ExitCode::SUCCESS
 }
 
