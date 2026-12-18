@@ -1,23 +1,36 @@
 //! High-level PDF text extraction into the shared document model.
 //!
-//! PDFium currently exposes page text and page dimensions through [`PageText`].
-//! Since text geometry is not included in that API yet, paragraph boxes emitted
-//! here are conservative estimates rather than measured glyph bounds.
+//! PDFium provides text segments and their geometry. This module orders the
+//! segments visually, groups them into lines and paragraphs, then normalizes
+//! measured page coordinates to the shared `0..1` bounding-box system.
 
 use std::path::Path;
 
-use crate::ingest::{page_texts, IngestError, PageText};
+use crate::ingest::{page_texts, IngestError, PageText, TextItem};
 use crate::model::{BBox, Block, BlockKind, DocumentSpec, Meta, PageSpec};
 
-const TOP_MARGIN: f32 = 0.05;
-const HORIZONTAL_MARGIN: f32 = 0.06;
-const CONTENT_HEIGHT: f32 = 0.90;
-const PARAGRAPH_GAP_WEIGHT: f32 = 0.6;
+const PARAGRAPH_GAP_FACTOR: f32 = 0.8;
+const INDENT_CHANGE_FACTOR: f32 = 1.6;
+const LINE_CENTER_TOLERANCE_FACTOR: f32 = 0.35;
 
-#[derive(Debug, PartialEq, Eq)]
-struct Paragraph {
+#[derive(Debug, Clone)]
+struct TextLine {
     text: String,
-    line_count: usize,
+    x0_pt: f32,
+    y0_pt: f32,
+    x1_pt: f32,
+    y1_pt: f32,
+    font_size_pt: f32,
+}
+
+#[derive(Debug)]
+struct ExtractedBlock {
+    kind: BlockKind,
+    text: String,
+    x0_pt: f32,
+    y0_pt: f32,
+    x1_pt: f32,
+    y1_pt: f32,
 }
 
 /// Extracts the text layer of a PDF and returns it as a [`DocumentSpec`].
@@ -31,12 +44,12 @@ pub fn extract_pdf(path: &Path, language: &str) -> Result<DocumentSpec, IngestEr
     Ok(document_from_page_texts(path, &pages, language))
 }
 
-/// Builds a document from already-extracted page text.
+/// Builds a document from already-extracted page text and measured PDFium items.
 ///
-/// Blank lines separate paragraphs. Non-empty line breaks within a paragraph
-/// are joined with spaces, with a small dehyphenation heuristic for words split
-/// at line endings. Bounding boxes are estimated from paragraph order and line
-/// count because `PageText` does not yet expose per-glyph coordinates.
+/// When PDFium geometry is available, text segments are ordered into lines and
+/// paragraphs using their coordinates and font sizes. If a page has text but
+/// no usable segments, blank-line splitting is retained as a fallback; its
+/// bounding boxes are estimates rather than measured geometry.
 pub fn document_from_page_texts(
     source_path: &Path,
     source_pages: &[PageText],
@@ -58,58 +71,320 @@ pub fn document_from_page_texts(
     document.meta = Meta::new(source_path.to_string_lossy().into_owned(), source_pages.len());
 
     for source_page in source_pages {
-        let paragraphs = split_paragraphs(&source_page.text);
-        let total_weight = paragraphs
-            .iter()
-            .map(|paragraph| paragraph.line_count as f32 + PARAGRAPH_GAP_WEIGHT)
-            .sum::<f32>()
-            .max(1.0);
         let mut page = PageSpec::new(
             source_page.index,
             source_page.width_pt,
             source_page.height_pt,
         );
-        let mut consumed_weight = 0.0_f32;
+        let blocks = if source_page.items.is_empty() {
+            estimated_blocks(source_page)
+        } else {
+            let lines = build_lines(&source_page.items);
+            if lines.is_empty() {
+                estimated_blocks(source_page)
+            } else {
+                blocks_from_lines(&lines, source_page.index)
+            }
+        };
 
-        for (ordinal, paragraph) in paragraphs.iter().enumerate() {
-            let y0 = TOP_MARGIN + CONTENT_HEIGHT * consumed_weight / total_weight;
-            let height = CONTENT_HEIGHT * paragraph.line_count as f32 / total_weight;
-            let y1 = (y0 + height).min(TOP_MARGIN + CONTENT_HEIGHT);
+        for (ordinal, block) in blocks.into_iter().enumerate() {
             page.blocks.push(Block::new(
                 source_page.index,
                 ordinal,
-                BlockKind::Paragraph,
-                paragraph.text.clone(),
-                BBox::new(HORIZONTAL_MARGIN, y0, 1.0 - HORIZONTAL_MARGIN, y1),
+                block.kind,
+                block.text,
+                normalized_bbox(
+                    block.x0_pt,
+                    block.y0_pt,
+                    block.x1_pt,
+                    block.y1_pt,
+                    source_page.width_pt,
+                    source_page.height_pt,
+                ),
             ));
-            consumed_weight += paragraph.line_count as f32 + PARAGRAPH_GAP_WEIGHT;
         }
 
         document.pages.push(page);
     }
 
+    if let Some(title) = document
+        .pages
+        .iter()
+        .find(|page| page.index == 0)
+        .and_then(|page| page.blocks.iter().find(|block| block.kind == BlockKind::Title))
+        .map(|block| block.text.trim())
+        .filter(|title| !title.is_empty())
+    {
+        document.title = title.to_string();
+    }
+
     document
 }
 
-fn split_paragraphs(text: &str) -> Vec<Paragraph> {
+fn build_lines(items: &[TextItem]) -> Vec<TextLine> {
+    let mut items = items
+        .iter()
+        .filter(|item| {
+            !item.text.trim().is_empty()
+                && item.x0_pt.is_finite()
+                && item.y0_pt.is_finite()
+                && item.x1_pt.is_finite()
+                && item.y1_pt.is_finite()
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        center_y(left)
+            .total_cmp(&center_y(right))
+            .then_with(|| left.x0_pt.total_cmp(&right.x0_pt))
+    });
+
+    let mut lines: Vec<TextLine> = Vec::new();
+    for item in items {
+        let text = normalize_text(&item.text);
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(line) = lines.last_mut() {
+            if same_line(line, &item) {
+                append_segment(line, &item, &text);
+                continue;
+            }
+        }
+        lines.push(TextLine {
+            text,
+            x0_pt: item.x0_pt,
+            y0_pt: item.y0_pt,
+            x1_pt: item.x1_pt,
+            y1_pt: item.y1_pt,
+            font_size_pt: positive_font_size(&item),
+        });
+    }
+
+    lines.sort_by(|left, right| {
+        center_y(left)
+            .total_cmp(&center_y(right))
+            .then_with(|| left.x0_pt.total_cmp(&right.x0_pt))
+    });
+    lines
+}
+
+fn center_y(line: &TextLine) -> f32 {
+    (line.y0_pt + line.y1_pt) / 2.0
+}
+
+fn center_y_item(item: &TextItem) -> f32 {
+    (item.y0_pt + item.y1_pt) / 2.0
+}
+
+fn same_line(line: &TextLine, item: &TextItem) -> bool {
+    let tolerance = (line.font_size_pt.min(positive_font_size(item))
+        * LINE_CENTER_TOLERANCE_FACTOR)
+        .max(1.0);
+    (center_y(line) - center_y_item(item)).abs() <= tolerance
+}
+
+fn append_segment(line: &mut TextLine, item: &TextItem, text: &str) {
+    let gap = item.x0_pt - line.x1_pt;
+    let previous_character = line.text.chars().next_back();
+    let next_character = text.chars().next();
+    let needs_space = gap > positive_font_size(item) * 0.18
+        && !previous_character.is_some_and(|character| {
+            character.is_whitespace() || is_hyphen(character)
+        })
+        && !next_character.is_some_and(char::is_whitespace);
+    if needs_space {
+        line.text.push(' ');
+    }
+    line.text.push_str(text);
+    line.x0_pt = line.x0_pt.min(item.x0_pt);
+    line.y0_pt = line.y0_pt.min(item.y0_pt);
+    line.x1_pt = line.x1_pt.max(item.x1_pt);
+    line.y1_pt = line.y1_pt.max(item.y1_pt);
+    line.font_size_pt = line.font_size_pt.max(positive_font_size(item));
+}
+
+fn is_hyphen(character: char) -> bool {
+    matches!(character, '-' | '\u{2010}' | '\u{2011}')
+}
+
+fn positive_font_size(item: &TextItem) -> f32 {
+    if item.font_size_pt.is_finite() && item.font_size_pt > 0.0 {
+        item.font_size_pt
+    } else {
+        (item.y1_pt - item.y0_pt).max(1.0)
+    }
+}
+
+fn blocks_from_lines(lines: &[TextLine], page_index: usize) -> Vec<ExtractedBlock> {
+    let body_size = median(&lines.iter().map(|line| line.font_size_pt).collect::<Vec<_>>());
+    let mut blocks = Vec::new();
+    let mut paragraph: Option<TextLine> = None;
+
+    for (index, line) in lines.iter().cloned().enumerate() {
+        let is_title = page_index == 0 && index == 0 && line.font_size_pt >= body_size * 1.5;
+        let is_heading = line.font_size_pt >= body_size * 1.25;
+        let list_text = list_item_text(&line.text);
+
+        if is_title || is_heading || list_text.is_some() {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            let text = list_text.unwrap_or_else(|| line.text.clone());
+            blocks.push(ExtractedBlock {
+                kind: if is_title {
+                    BlockKind::Title
+                } else if is_heading {
+                    BlockKind::Heading
+                } else {
+                    BlockKind::List
+                },
+                text,
+                x0_pt: line.x0_pt,
+                y0_pt: line.y0_pt,
+                x1_pt: line.x1_pt,
+                y1_pt: line.y1_pt,
+            });
+            continue;
+        }
+
+        let starts_new_paragraph = paragraph.as_ref().is_some_and(|current| {
+            let vertical_gap = line.y0_pt - current.y1_pt;
+            let indent = line.x0_pt - current.x0_pt;
+            vertical_gap > current.font_size_pt * PARAGRAPH_GAP_FACTOR
+                || indent.abs() > current.font_size_pt * INDENT_CHANGE_FACTOR
+        });
+        if starts_new_paragraph {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            paragraph = Some(line);
+        } else if let Some(current) = paragraph.as_mut() {
+            append_paragraph_line(current, &line);
+        } else {
+            paragraph = Some(line);
+        }
+    }
+
+    flush_paragraph(&mut paragraph, &mut blocks);
+    blocks
+}
+
+fn flush_paragraph(paragraph: &mut Option<TextLine>, blocks: &mut Vec<ExtractedBlock>) {
+    if let Some(line) = paragraph.take() {
+        let text = line.text.trim().to_string();
+        if !text.is_empty() {
+            blocks.push(ExtractedBlock {
+                kind: BlockKind::Paragraph,
+                text,
+                x0_pt: line.x0_pt,
+                y0_pt: line.y0_pt,
+                x1_pt: line.x1_pt,
+                y1_pt: line.y1_pt,
+            });
+        }
+    }
+}
+
+fn append_paragraph_line(paragraph: &mut TextLine, line: &TextLine) {
+    let next = line.text.trim();
+    if next.is_empty() {
+        return;
+    }
+    let is_dehyphenated = paragraph
+        .text
+        .chars()
+        .next_back()
+        .is_some_and(|character| matches!(character, '-' | '\u{2010}' | '\u{2011}'))
+        && next.chars().next().is_some_and(char::is_lowercase);
+    if is_dehyphenated {
+        paragraph.text.pop();
+    } else {
+        paragraph.text.push(' ');
+    }
+    paragraph.text.push_str(next);
+    paragraph.x0_pt = paragraph.x0_pt.min(line.x0_pt);
+    paragraph.y0_pt = paragraph.y0_pt.min(line.y0_pt);
+    paragraph.x1_pt = paragraph.x1_pt.max(line.x1_pt);
+    paragraph.y1_pt = paragraph.y1_pt.max(line.y1_pt);
+    paragraph.font_size_pt = paragraph.font_size_pt.max(line.font_size_pt);
+}
+
+fn list_item_text(text: &str) -> Option<String> {
+    let trimmed = text.trim_start();
+    for marker in ['•', '◦', '▪', '‣', '●', '○', '-', '–', '—'] {
+        if let Some(rest) = trimmed.strip_prefix(marker) {
+            if rest.chars().next().is_some_and(char::is_whitespace) {
+                return Some(rest.trim().to_string());
+            }
+        }
+    }
+
+    let token = trimmed.split_whitespace().next()?;
+    let number = token.strip_suffix('.').or_else(|| token.strip_suffix(')'))?;
+    if !number.is_empty() && number.chars().all(|character| character.is_ascii_digit()) {
+        return Some(trimmed[token.len()..].trim_start().to_string());
+    }
+    None
+}
+
+fn normalized_bbox(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, height: f32) -> BBox {
+    let normalize = |value: f32, dimension: f32| {
+        if value.is_finite() && dimension.is_finite() && dimension > 0.0 {
+            (value / dimension).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    BBox::new(
+        normalize(x0, width),
+        normalize(y0, height),
+        normalize(x1, width),
+        normalize(y1, height),
+    )
+}
+
+fn estimated_blocks(page: &PageText) -> Vec<ExtractedBlock> {
+    let paragraphs = split_paragraphs(&page.text);
+    let total_weight = paragraphs
+        .iter()
+        .map(|paragraph| paragraph.1 as f32 + 0.6)
+        .sum::<f32>()
+        .max(1.0);
+    let mut consumed_weight = 0.0_f32;
+    let mut blocks = Vec::with_capacity(paragraphs.len());
+
+    for (text, line_count) in paragraphs {
+        let y0 = 0.05 + 0.90 * consumed_weight / total_weight;
+        let y1 = (y0 + 0.90 * line_count as f32 / total_weight).min(0.95);
+        blocks.push(ExtractedBlock {
+            kind: BlockKind::Paragraph,
+            text,
+            x0_pt: 0.06 * page.width_pt,
+            y0_pt: y0 * page.height_pt,
+            x1_pt: 0.94 * page.width_pt,
+            y1_pt: y1 * page.height_pt,
+        });
+        consumed_weight += line_count as f32 + 0.6;
+    }
+    blocks
+}
+
+fn split_paragraphs(text: &str) -> Vec<(String, usize)> {
+    let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut paragraphs = Vec::new();
     let mut lines = Vec::new();
 
-    let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let flush = |lines: &mut Vec<String>, paragraphs: &mut Vec<Paragraph>| {
+    let flush = |lines: &mut Vec<String>, paragraphs: &mut Vec<(String, usize)>| {
         if lines.is_empty() {
             return;
         }
         let line_count = lines.len();
         let text = join_lines(lines);
         if !text.is_empty() {
-            paragraphs.push(Paragraph { text, line_count });
+            paragraphs.push((text, line_count));
         }
         lines.clear();
     };
 
     for line in normalized_text.lines() {
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = normalize_text(line);
         if line.is_empty() {
             flush(&mut lines, &mut paragraphs);
         } else {
@@ -117,35 +392,51 @@ fn split_paragraphs(text: &str) -> Vec<Paragraph> {
         }
     }
     flush(&mut lines, &mut paragraphs);
-
     paragraphs
 }
 
 fn join_lines(lines: &[String]) -> String {
     let mut text = String::new();
-
     for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
         if text.is_empty() {
             text.push_str(line);
             continue;
         }
-
-        let joins_hyphenated_word = text
+        let dehyphenate = text
             .chars()
             .next_back()
             .is_some_and(|character| matches!(character, '-' | '\u{2010}' | '\u{2011}'))
             && line.chars().next().is_some_and(char::is_lowercase);
-
-        if joins_hyphenated_word {
+        if dehyphenate {
             text.pop();
-            text.push_str(line);
         } else {
             text.push(' ');
-            text.push_str(line);
         }
+        text.push_str(line);
     }
-
     text
+}
+
+fn normalize_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn median(values: &[f32]) -> f32 {
+    if values.is_empty() {
+        return 11.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let middle = sorted.len() / 2;
+    if sorted.len() % 2 == 0 {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    } else {
+        sorted[middle]
+    }
 }
 
 #[cfg(test)]
@@ -158,12 +449,27 @@ mod tests {
             width_pt: 595.0,
             height_pt: 842.0,
             text: text.to_string(),
+            items: Vec::new(),
+        }
+    }
+
+    fn item(text: &str, x0: f32, y0: f32, x1: f32, y1: f32, size: f32) -> TextItem {
+        TextItem {
+            text: text.to_string(),
+            x0_pt: x0,
+            y0_pt: y0,
+            x1_pt: x1,
+            y1_pt: y1,
+            font_size_pt: size,
         }
     }
 
     #[test]
     fn groups_lines_into_paragraphs_and_normalizes_whitespace() {
-        let pages = [page(0, "First   line\r\nsecond line\r\n\r\nThird line\r")];
+        let pages = [page(
+            0,
+            "First   line\r\nsecond line\r\n\r\nThird line\r",
+        )];
         let document = document_from_page_texts(Path::new("book.pdf"), &pages, "en");
 
         assert_eq!(document.title, "book");
@@ -198,5 +504,59 @@ mod tests {
         assert!((0.0..=1.0).contains(&bbox.y1));
         assert!(bbox.width() > 0.0);
         assert!(bbox.height() > 0.0);
+    }
+
+    #[test]
+    fn combines_segments_into_lines_and_classifies_headings_and_lists() {
+        let mut page = page(0, "");
+        page.width_pt = 100.0;
+        page.height_pt = 200.0;
+        page.items = vec![
+            item("Chapter", 10.0, 20.0, 60.0, 36.0, 18.0),
+            item("First", 10.0, 60.0, 32.0, 70.0, 10.0),
+            item("line", 36.0, 61.0, 52.0, 70.0, 10.0),
+            item("continues.", 10.0, 74.0, 52.0, 84.0, 10.0),
+            item("• item", 12.0, 100.0, 40.0, 110.0, 10.0),
+        ];
+
+        let document = document_from_page_texts(Path::new("book.pdf"), &[page], "en");
+        let blocks = &document.pages[0].blocks;
+
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].kind, BlockKind::Title);
+        assert_eq!(document.title, "Chapter");
+        assert_eq!(blocks[1].kind, BlockKind::Paragraph);
+        assert_eq!(blocks[1].text, "First line continues.");
+        assert_eq!(blocks[2].kind, BlockKind::List);
+        assert_eq!(blocks[2].text, "item");
+        assert!((blocks[0].bbox.x0 - 0.1).abs() < 1e-6);
+        assert!((blocks[0].bbox.y0 - 20.0 / 200.0).abs() < 1e-6);
+        assert!((blocks[0].bbox.x1 - 0.6).abs() < 1e-6);
+        assert!((blocks[0].bbox.y1 - 36.0 / 200.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn classifies_large_non_initial_lines_as_headings() {
+        let mut first_page = page(0, "");
+        first_page.items = vec![
+            item("Book title", 20.0, 20.0, 100.0, 40.0, 20.0),
+            item("Body line one", 20.0, 60.0, 100.0, 70.0, 10.0),
+            item("Body line two", 20.0, 74.0, 100.0, 84.0, 10.0),
+            item("Body line three", 20.0, 88.0, 100.0, 98.0, 10.0),
+        ];
+        let mut second_page = page(1, "");
+        second_page.items = vec![
+            item("Section heading", 20.0, 20.0, 110.0, 35.0, 15.0),
+            item("Section body line one", 20.0, 55.0, 100.0, 65.0, 10.0),
+            item("Section body line two", 20.0, 69.0, 100.0, 79.0, 10.0),
+        ];
+
+        let document =
+            document_from_page_texts(Path::new("book.pdf"), &[first_page, second_page], "en");
+
+        assert_eq!(document.pages[0].blocks[0].kind, BlockKind::Title);
+        assert_eq!(document.pages[0].blocks[0].text, "Book title");
+        assert_eq!(document.pages[1].blocks[0].kind, BlockKind::Heading);
+        assert_eq!(document.pages[1].blocks[0].text, "Section heading");
     }
 }

@@ -6,7 +6,7 @@ pub mod ingest;
 pub mod model;
 pub use epub::{write_epub, EpubError};
 pub use extract::{document_from_page_texts, extract_pdf};
-pub use ingest::{page_count, page_texts, render_page, IngestError, PageText};
+pub use ingest::{page_count, page_texts, render_page, IngestError, PageText, TextItem};
 pub use model::{
     BBox, Block, BlockKind, DocumentSpec, ImageRef, Meta, PageSpec, Span, FORMAT_VERSION,
 };

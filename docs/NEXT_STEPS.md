@@ -13,9 +13,12 @@
 - `docforge convert <file.pdf> --to epub [--out path] [--lang und]` создаёт EPUB 3
   (ZIP STORE, OPF, `container.xml`, nav, XHTML-главы и CSS).
 
-Извлечение пока не получает координаты отдельных строк/слов: bbox оцениваются,
-а абзацы разделяются по пустым строкам. EPUB не содержит встроенных изображений;
-каждая страница — отдельная глава. `convert --to docx|pdf` пока заглушка.
+PDFium теперь отдаёт текстовые сегменты, измеренные bbox и оценку font size;
+`extract_pdf` группирует сегменты в строки/абзацы и распознаёт простые заголовки и
+списки. Для страниц без usable geometry сохранён fallback с примерными bbox.
+Колонки, таблицы и сложное чтение порядка остаются ограничениями. EPUB не содержит
+встроенных изображений; каждая страница — отдельная глава. `convert --to docx|pdf`
+пока заглушка.
 
 **Сначала проверь текущую ветку на машине с Rust stable** — в среде, где были
 подготовлены последние изменения, нет `rustc`, `cargo` и `rustfmt`; тесты и
@@ -29,18 +32,20 @@ cargo test --workspace --locked
 cargo run --locked -p docforge-cli -- --help
 ```
 
-В workspace добавлено 13 тестов к базовым 19 (ожидаемо 32 всего), но количество
-тестов не означает, что они прошли. Если упадут fmt/clippy/test — сначала исправь
-это и обнови `Cargo.lock`, затем продолжай конвертеры.
+В текущем workspace насчитывается 34 теста (`#[test]` и `#[tokio::test]`), но
+это число не означает, что они прошли. После обновления PR проверки также запускает
+корневой workflow `.github/workflows/docforge.yml`. Если упадут fmt/clippy/test —
+сначала исправь это и обнови `Cargo.lock`, затем продолжай конвертеры.
 
 ## Порядок следующих работ
 
 ### 1. Довести этап 2 — конвертеры
 
-1. **PDF layout:** расширить `ingest.rs` извлечением text objects/строк с bbox в pt
-   через API `pdfium-render`. Сгруппировать строки в абзацы, заголовки и списки;
-   перевести координаты в `0..1`. Заменить примерные bbox из `extract.rs` реальными,
-   сохранив пустые страницы (сканы) для отдельного OCR-процесса.
+1. **PDF layout:** базовая геометрия уже извлекается через text segments PDFium,
+   bbox переводятся из pt в `0..1`, строки группируются в абзацы, есть простые
+   эвристики заголовков/списков. Улучшить column detection, таблицы, multi-column
+   reading order и тесты на нескольких стилях/страницах; сохранить пустые страницы
+   (сканы) для отдельного OCR-процесса.
 2. **DOCX → `DocumentSpec`:** разобрать OPC ZIP и `word/document.xml` с `zip` +
    `quick-xml` (или другим обоснованным XML parser); сохранить heading, paragraph,
    list, quote и table. Парсер должен корректно обрабатывать XML namespaces,
@@ -121,17 +126,18 @@ rust/docforge; материалы — materials/PROJECT_BRIEF.md и
 materials/IMPLEMENTATION_PLAN.md. Не переключай стек на Next.js: nextjs-prototype/
 используется только как справочник.
 
-Текущие изменения: этап 2 частично сделан — docforge inspect, PDF text layer →
-DocumentSpec (примерные bbox) и PDF → EPUB 3 через convert --to epub. Сначала
-проверь cargo fmt/clippy/test на Rust stable и исправь ошибки. В этой среде в
-момент последних изменений Rust toolchain отсутствовал, так что проверки не были
-запущены.
+Текущие изменения: этап 2 частично сделан — `docforge inspect`, PDF text layer →
+`DocumentSpec` с PDFium segment geometry (bbox в pt нормализуются в `0..1`, есть
+эвристики для строк/абзацев/заголовков/списков) и PDF → EPUB 3 через
+`convert --to epub`. Сначала проверь `cargo fmt/clippy/test` и исправь ошибки;
+локально Rust toolchain отсутствует, поэтому ориентируйся на CI либо машину с
+Rust stable.
 
-Дальше: извлеки реальные text-object bbox из PDFium и улучши PDF→DocumentSpec;
-реализуй DOCX→DocumentSpec и DocumentSpec→DOCX с roundtrip; добавь convert --to
-docx и DOCX→PDF через LibreOffice с честным exit code 2, когда инструмент не
-найден. Проверь EPUB структуру и XML, добавь интеграционные smoke tests. Не
-реализованные пока этапы — OCR, compare, Web UI/editor. Документы не отправлять
+Дальше по плану: реализуй DOCX→`DocumentSpec` и `DocumentSpec`→DOCX с roundtrip;
+добавь `convert --to docx` и DOCX→PDF через LibreOffice с честным exit code 2,
+когда инструмент не найден. Проверь EPUB структуру и XML, добавь интеграционные
+smoke tests. Улучшение PDF columns/tables/reading order остаётся отдельной задачей.
+Не реализованные пока этапы — OCR, compare, Web UI/editor. Документы не отправлять
 по сети; PDFium binding — одна static Mutex на процесс. Обнови README/status и
 оставь fmt/clippy/test зелёными.
 ```

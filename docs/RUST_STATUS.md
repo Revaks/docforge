@@ -7,20 +7,21 @@
 - Этап 1 (workspace, модель, PDFium-ingest, CLI/server skeleton) сохранён.
 - Этап 2 начат: готов первый вертикальный срез **PDF с текстовым слоем →
   `DocumentSpec` → EPUB 3**, плюс CLI `inspect`.
-- DOCX read/write, DOCX → PDF, точная реконструкция PDF layout, OCR, compare,
+- Базовое PDF layout извлечение уже есть, но сложные колонки/таблицы и точный
+  reading order ещё ограничены. DOCX read/write, DOCX → PDF, OCR, compare,
   редактор и Web API ещё не реализованы.
 
 ## Что добавлено в этапе 2
 
 ### `docforge-core`
 
-- `extract.rs`: `extract_pdf` и `document_from_page_texts`. Текстовые строки
-  объединяются в абзацы по пустым строкам; строки внутри абзаца соединяются,
-  есть осторожная де-расстановка переносов. Для блоков генерируются стабильные
-  ID и нормализованные примерные bbox.
-- Ограничение извлечения: используемый сейчас `PageText` содержит только текст и
-  размер страницы, но не позиции глифов. Поэтому bbox — оценка по порядку и числу
-  строк, а не измеренная геометрия PDF.
+- `extract.rs`: `extract_pdf` и `document_from_page_texts`. Сегменты сортируются
+  по координатам PDFium, объединяются в строки и абзацы; есть простые эвристики
+  для заголовков и маркированных/нумерованных списков, а переносы на границах
+  строк де-гипенируются. Bbox измеренные и нормализованы в `0..1`.
+- `ingest.rs` добавляет в `PageText.items` сегментный текст, bbox в pt с началом
+  координат сверху слева и размер шрифта; если геометрии нет, extractor оставляет
+  текстовый fallback с примерными bbox.
 - `epub.rs`: EPUB 3 (OPF, `container.xml`, nav XHTML, XHTML-глава на страницу,
   CSS, `dcterms:modified`, escaping текста/XML). В пакет входит внутренний
   ZIP32 STORE writer; `mimetype` идёт первым и без сжатия. Не добавлялись внешние
@@ -59,19 +60,19 @@
 
 - Cargo workspace из `docforge-core`, `docforge-cli`, `docforge-server`;
   `Cargo.lock`; `#![forbid(unsafe_code)]`.
-- CI workflow `.github/workflows/docforge.yml` запускает fmt/clippy/test на
-  Ubuntu и Windows.
-- Базовый импорт ранее был проверен: 19 тестов (12 core + 4 CLI + 3 server).
-  В этой рабочей среде Rust toolchain (`rustc`, `cargo`, `rustfmt`) отсутствует,
-  поэтому новые изменения пока не прошли `cargo fmt`, `clippy` или `test`.
-  Добавлено 13 тестов, общее ожидаемое число — 32; это число не является
-  подтверждением успешного прогона.
+- CI workflow в корне репозитория `.github/workflows/docforge.yml` запускает
+  fmt/clippy/test и CLI help на Ubuntu и Windows.
+- Базовый импорт ранее был проверен: 19 тестов (12 core + 4 CLI + 3 server);
+  на PR-срезе в workspace насчитывалось 32 теста. PDF-layout изменения добавляют
+  ещё два теста — сейчас ожидается 34 (`#[test]` и `#[tokio::test]`). Это подсчёт
+  атрибутов, не подтверждение успешного прогона. В текущей среде `rustc`, `cargo`
+  и `rustfmt` отсутствуют, поэтому локальные проверки пока недоступны.
 
 ## Ограничения EPUB-среза
 
 - Вход — PDF с уже имеющимся текстовым слоем; сканы сохраняются пустыми.
-- Абзацы определяются только по пустым строкам; без PDFium text-object geometry
-  сложная вёрстка, колонки, таблицы и заголовки реконструируются ограниченно.
+- Геометрия берётся из PDFium text segments, но columns/table detection и reading
+  order при сложной вёрстке пока ограничены; эвристики типов блоков базовые.
 - Каждая входная страница превращается в отдельную XHTML-главу. Встраивание
   изображений пока не поддерживается.
 - EPUB создаётся без сжатия содержимого, что допустимо для ZIP/EPUB, но может
@@ -79,9 +80,8 @@
 
 ## Что ещё не сделано
 
-- **Этап 2**: DOCX writer/reader и roundtrip; DOCX → PDF (LibreOffice); PDF →
-  `DocumentSpec` с реальными bbox/типами блоков; расширенные интеграционные тесты
-  и EPUBCheck.
+- **Этап 2**: DOCX writer/reader и roundtrip; DOCX → PDF (LibreOffice); улучшение
+  PDF columns/tables/layout; расширенные интеграционные тесты и EPUBCheck.
 - **Этап 3**: `OcrEngine`, Tesseract CLI, searchable PDF, `digitize`.
 - **Этап 4**: текстовый и графический diff, JSON/HTML-отчёты, `compare`.
 - **Этап 5**: API сервера, jobs, SPA и редактор.

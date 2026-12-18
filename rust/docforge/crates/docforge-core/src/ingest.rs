@@ -19,11 +19,29 @@ pub enum IngestError {
     Render { index: usize, source: PdfiumError },
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct TextItem {
+    /// Text in this PDFium text segment.
+    pub text: String,
+    /// Left edge in points, measured from the page's left edge.
+    pub x0_pt: f32,
+    /// Top edge in points, measured from the page's top edge.
+    pub y0_pt: f32,
+    /// Right edge in points, measured from the page's left edge.
+    pub x1_pt: f32,
+    /// Bottom edge in points, measured from the page's top edge.
+    pub y1_pt: f32,
+    /// Effective PDF font size, or the segment height if it is unavailable.
+    pub font_size_pt: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PageText {
     pub index: usize,
     pub width_pt: f32,
     pub height_pt: f32,
     pub text: String,
+    /// PDFium text segments with measured bounds in points and top-left origin.
+    pub items: Vec<TextItem>,
 }
 /// PDFium допускает только одну привязку на процесс. Ошибку первой загрузки не кешируем.
 fn with_pdfium<T>(operation: impl FnOnce(&Pdfium) -> T) -> Result<T, IngestError> {
@@ -65,14 +83,44 @@ pub fn page_texts(path: &Path) -> Result<Vec<PageText>, IngestError> {
                 source,
             })?;
             let index = index as usize;
+            let width_pt = page.width().value;
+            let height_pt = page.height().value;
             let text = page
                 .text()
                 .map_err(|source| IngestError::Text { index, source })?;
+            let full_text = text.all();
+            let segments = text.segments();
+            let mut items = Vec::with_capacity(segments.len());
+
+            for segment in segments.iter() {
+                let segment_text = segment.text();
+                if segment_text.trim().is_empty() {
+                    continue;
+                }
+                let bounds = segment.bounds();
+                let font_size_pt = segment
+                    .chars()
+                    .ok()
+                    .and_then(|chars| chars.first().ok())
+                    .map(|character| character.scaled_font_size().value)
+                    .filter(|size| size.is_finite() && *size > 0.0)
+                    .unwrap_or(bounds.height().value);
+                items.push(TextItem {
+                    text: segment_text,
+                    x0_pt: bounds.left().value.clamp(0.0, width_pt),
+                    y0_pt: (height_pt - bounds.top().value).clamp(0.0, height_pt),
+                    x1_pt: bounds.right().value.clamp(0.0, width_pt),
+                    y1_pt: (height_pt - bounds.bottom().value).clamp(0.0, height_pt),
+                    font_size_pt,
+                });
+            }
+
             out.push(PageText {
                 index,
-                width_pt: page.width().value,
-                height_pt: page.height().value,
-                text: text.all(),
+                width_pt,
+                height_pt,
+                text: full_text,
+                items,
             });
         }
         Ok(out)
@@ -131,6 +179,11 @@ mod tests {
         assert_eq!(pages.len(), 1);
         assert!(pages[0].text.contains("Hello DocForge"));
         assert!(pages[0].width_pt > 0. && pages[0].height_pt > 0.);
+        assert!(!pages[0].items.is_empty());
+        let item = &pages[0].items[0];
+        assert!(item.x0_pt < item.x1_pt);
+        assert!(item.y0_pt < item.y1_pt);
+        assert!(item.font_size_pt > 0.0);
     }
     #[test]
     fn renders_page_to_image() {

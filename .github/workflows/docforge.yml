@@ -1,6 +1,8 @@
 name: DocForge
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
 
 permissions:
   contents: read
@@ -11,6 +13,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust/docforge
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -17,16 +17,17 @@ Standalone Cargo workspace для проекта DocForge (рабочее наз
   честными заглушками.
 - `crates/docforge-server` — локальный `axum`-сервер на `127.0.0.1:8765`:
   `GET /` — HTML-заглушка, `GET /health` — JSON статуса.
-- `.github/workflows/docforge.yml` — CI: fmt, clippy (`-D warnings`), test на
-  ubuntu-latest и windows-latest.
+- `../../.github/workflows/docforge.yml` — корневой GitHub Actions workflow:
+  fmt, clippy (`-D warnings`), test и CLI help на ubuntu-latest и windows-latest.
 
 ### Ограничения текущего PDF → EPUB
 
 - Работает с PDF, в котором уже есть текстовый слой; сканы без текста остаются
   пустыми — для них потребуется этап OCR.
-- В текущем API PDFium отдаёт текст страницы и её размер, но не координаты слов.
-  Поэтому извлечение разделяет абзацы по пустым строкам, а bbox блоков оценивает
-  по порядку и числу строк; это не точная реконструкция исходной вёрстки.
+- PDFium text segments дают измеренные bbox и font size; `extract_pdf` объединяет
+  их в строки и абзацы, распознаёт простые заголовки и списки. Сложные колонки,
+  таблицы и чтение порядка ещё требуют улучшения; при отсутствии сегментов
+  остаётся текстовый fallback с примерными bbox.
 - Каждая страница становится отдельной XHTML-главой. Изображения пока не встраиваются.
 
 ## Проверка
