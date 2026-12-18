@@ -141,8 +141,8 @@ fn build_lines(items: &[TextItem]) -> Vec<TextLine> {
         .cloned()
         .collect::<Vec<_>>();
     items.sort_by(|left, right| {
-        center_y(left)
-            .total_cmp(&center_y(right))
+        center_y_item(left)
+            .total_cmp(&center_y_item(right))
             .then_with(|| left.x0_pt.total_cmp(&right.x0_pt))
     });
 
