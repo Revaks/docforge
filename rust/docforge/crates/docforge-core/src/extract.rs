@@ -68,7 +68,10 @@ pub fn document_from_page_texts(
     };
 
     let mut document = DocumentSpec::new(title, language);
-    document.meta = Meta::new(source_path.to_string_lossy().into_owned(), source_pages.len());
+    document.meta = Meta::new(
+        source_path.to_string_lossy().into_owned(),
+        source_pages.len(),
+    );
 
     for source_page in source_pages {
         let mut page = PageSpec::new(
@@ -111,7 +114,11 @@ pub fn document_from_page_texts(
         .pages
         .iter()
         .find(|page| page.index == 0)
-        .and_then(|page| page.blocks.iter().find(|block| block.kind == BlockKind::Title))
+        .and_then(|page| {
+            page.blocks
+                .iter()
+                .find(|block| block.kind == BlockKind::Title)
+        })
         .map(|block| block.text.trim())
         .filter(|title| !title.is_empty())
     {
@@ -178,9 +185,8 @@ fn center_y_item(item: &TextItem) -> f32 {
 }
 
 fn same_line(line: &TextLine, item: &TextItem) -> bool {
-    let tolerance = (line.font_size_pt.min(positive_font_size(item))
-        * LINE_CENTER_TOLERANCE_FACTOR)
-        .max(1.0);
+    let tolerance =
+        (line.font_size_pt.min(positive_font_size(item)) * LINE_CENTER_TOLERANCE_FACTOR).max(1.0);
     (center_y(line) - center_y_item(item)).abs() <= tolerance
 }
 
@@ -189,9 +195,8 @@ fn append_segment(line: &mut TextLine, item: &TextItem, text: &str) {
     let previous_character = line.text.chars().next_back();
     let next_character = text.chars().next();
     let needs_space = gap > positive_font_size(item) * 0.18
-        && !previous_character.is_some_and(|character| {
-            character.is_whitespace() || is_hyphen(character)
-        })
+        && !previous_character
+            .is_some_and(|character| character.is_whitespace() || is_hyphen(character))
         && !next_character.is_some_and(char::is_whitespace);
     if needs_space {
         line.text.push(' ');
@@ -217,7 +222,12 @@ fn positive_font_size(item: &TextItem) -> f32 {
 }
 
 fn blocks_from_lines(lines: &[TextLine], page_index: usize) -> Vec<ExtractedBlock> {
-    let body_size = median(&lines.iter().map(|line| line.font_size_pt).collect::<Vec<_>>());
+    let body_size = median(
+        &lines
+            .iter()
+            .map(|line| line.font_size_pt)
+            .collect::<Vec<_>>(),
+    );
     let mut blocks = Vec::new();
     let mut paragraph: Option<TextLine> = None;
 
@@ -317,7 +327,9 @@ fn list_item_text(text: &str) -> Option<String> {
     }
 
     let token = trimmed.split_whitespace().next()?;
-    let number = token.strip_suffix('.').or_else(|| token.strip_suffix(')'))?;
+    let number = token
+        .strip_suffix('.')
+        .or_else(|| token.strip_suffix(')'))?;
     if !number.is_empty() && number.chars().all(|character| character.is_ascii_digit()) {
         return Some(trimmed[token.len()..].trim_start().to_string());
     }
@@ -466,10 +478,7 @@ mod tests {
 
     #[test]
     fn groups_lines_into_paragraphs_and_normalizes_whitespace() {
-        let pages = [page(
-            0,
-            "First   line\r\nsecond line\r\n\r\nThird line\r",
-        )];
+        let pages = [page(0, "First   line\r\nsecond line\r\n\r\nThird line\r")];
         let document = document_from_page_texts(Path::new("book.pdf"), &pages, "en");
 
         assert_eq!(document.title, "book");

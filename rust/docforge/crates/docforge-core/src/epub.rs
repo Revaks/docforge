@@ -270,8 +270,7 @@ fn package_xml(
         write!(
             &mut result,
             "<item id=\"{}\" href=\"{}\" media-type=\"application/xhtml+xml\"/>\n",
-            chapter.id,
-            chapter.file_name
+            chapter.id, chapter.file_name
         )
         .expect("writing into a String cannot fail");
     }
@@ -402,12 +401,10 @@ fn civil_date_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
         shifted_days - 146_096
     }) / 146_097;
     let day_of_era = shifted_days - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524
-        - day_of_era / 146_096)
-        / 365;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era
-        - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_prime = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
     let month = month_prime + if month_prime < 10 { 3 } else { -9 };
@@ -617,7 +614,10 @@ mod tests {
             local_count += 1;
         }
 
-        assert_eq!(local_offset, usize::try_from(read_u32(bytes, end_record_offset + 16)).unwrap());
+        assert_eq!(
+            local_offset,
+            usize::try_from(read_u32(bytes, end_record_offset + 16)).unwrap()
+        );
         assert_eq!(local_count, read_u16(bytes, end_record_offset + 10));
         assert_eq!(
             local_offset + usize::try_from(read_u32(bytes, end_record_offset + 12)).unwrap(),
@@ -673,7 +673,10 @@ mod tests {
 
     #[test]
     fn escapes_xml_and_replaces_invalid_control_characters() {
-        assert_eq!(escape_xml("A & <B> \"C\"\u{0001}"), "A &amp; &lt;B&gt; &quot;C&quot;�");
+        assert_eq!(
+            escape_xml("A & <B> \"C\"\u{0001}"),
+            "A &amp; &lt;B&gt; &quot;C&quot;�"
+        );
     }
 
     #[test]

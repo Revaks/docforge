@@ -152,7 +152,10 @@ fn validate_pdf_input(path: &Path) -> Result<(), ExitCode> {
     }
 
     if !path.is_file() {
-        eprintln!("Ошибка: ожидается PDF-файл, получен не файл: {}", path.display());
+        eprintln!(
+            "Ошибка: ожидается PDF-файл, получен не файл: {}",
+            path.display()
+        );
         return Err(ExitCode::from(3));
     }
     if !path
@@ -160,7 +163,10 @@ fn validate_pdf_input(path: &Path) -> Result<(), ExitCode> {
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
     {
-        eprintln!("Ошибка: поддерживается только входной PDF-файл: {}", path.display());
+        eprintln!(
+            "Ошибка: поддерживается только входной PDF-файл: {}",
+            path.display()
+        );
         return Err(ExitCode::from(3));
     }
 
@@ -244,7 +250,10 @@ fn run_inspect(input: &Path, show_text: bool) -> ExitCode {
             .iter()
             .filter(|page| !page.text.trim().is_empty())
             .count();
-        let character_count = pages.iter().map(|page| page.text.chars().count()).sum::<usize>();
+        let character_count = pages
+            .iter()
+            .map(|page| page.text.chars().count())
+            .sum::<usize>();
         println!("Файл: {}", input.display());
         println!("Страниц: {}", pages.len());
         println!("Страниц с текстом: {pages_with_text}");
