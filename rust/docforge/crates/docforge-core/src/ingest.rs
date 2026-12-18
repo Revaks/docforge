@@ -158,4 +158,23 @@ mod tests {
             Err(IngestError::FileNotFound(_))
         ));
     }
+
+    #[test]
+    fn extracts_text_pdf_and_writes_epub() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = synthetic_pdf(dir.path());
+        let document = crate::extract::extract_pdf(&pdf, "en").unwrap();
+
+        assert_eq!(document.page_count(), 1);
+        assert!(document.pages[0]
+            .blocks
+            .iter()
+            .any(|block| block.text.contains("Hello DocForge")));
+
+        let epub = crate::epub::write_epub(&document).unwrap();
+        assert!(epub.starts_with(b"PK\x03\x04"));
+        assert!(epub
+            .windows(b"Hello DocForge".len())
+            .any(|window| window == &b"Hello DocForge"[..]));
+    }
 }

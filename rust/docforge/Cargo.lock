@@ -365,6 +365,7 @@ name = "docforge-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "docforge-core",
  "docforge-server",
  "tokio",
 ]

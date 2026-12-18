@@ -6,7 +6,7 @@
 
 | Путь | Что внутри |
 |---|---|
-| `rust/docforge/` | **Основной проект по брифу** — объединённый Cargo workspace (этап 1): `docforge-core`, `docforge-cli`, `docforge-server`, `Cargo.lock`, CI workflow. Собирается и проходит тесты: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --locked` — **19 тестов зелёные**. |
+| `rust/docforge/` | **Основной проект по брифу** — Cargo workspace: `docforge-core`, `docforge-cli`, `docforge-server`, `Cargo.lock`, CI workflow. Этап 2 начат: извлечение текстового слоя PDF → `DocumentSpec`, CLI `inspect`, PDF → EPUB 3. DOCX, PDF-запись и OCR ещё впереди. |
 | `nextjs-prototype/` | Полный исходный код последнего TS/Next.js-прототипа Astra (все 4 функции: конвертация, оцифровка, сравнение, редактор, задачи). Не по брифу (Next.js + PostgreSQL), но полезен как справочник алгоритмов и UX. `npm run build` и `tsc --noEmit` проходят. |
 | `materials/` | `PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`, `README.md`, `TRANSFER_NOTES.md`, `research/`, `source/pdf2epub-ai/` (референсный репозиторий). |
 | `reference/old-web-viewer/` | Старый React-просмотрщик PDF из первого архива Astra (не подключён к текущему `docforge-server`). |
@@ -22,7 +22,7 @@
 cd rust/docforge
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked     # 19 тестов: 12 core + 4 cli + 3 server
+cargo test --workspace --locked     # тесты модели, PDF-ingest, EPUB, CLI и сервера
 cargo run --locked -p docforge-cli -- --help
 ```
 
@@ -43,6 +43,7 @@ npm run dev                   # http://127.0.0.1:3000
 
 ## Что дальше
 
-Коротко: продолжать **Rust-версию по `materials/IMPLEMENTATION_PLAN.md`** (этап 2 —
-конвертеры), используя `nextjs-prototype/src/lib/*` как справочник алгоритмов.
-Подробности и готовый промпт — в `docs/NEXT_STEPS.md`.
+Коротко: продолжать **Rust-версию по `materials/IMPLEMENTATION_PLAN.md`**. Этап 2
+частично реализован: PDF с текстовым слоем → EPUB 3 и `inspect`; далее — DOCX
+roundtrip, более точное извлечение layout и DOCX → PDF. Подробности — в
+`docs/NEXT_STEPS.md` и `docs/RUST_STATUS.md`.

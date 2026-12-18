@@ -10,6 +10,7 @@ name = "docforge"
 path = "src/main.rs"
 
 [dependencies]
+docforge-core = { path = "../docforge-core" }
 docforge-server = { path = "../docforge-server" }
 
 clap.workspace = true

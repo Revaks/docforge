@@ -11,7 +11,7 @@
 | `research/explore-frontend-ui.md` | Отчёт исследования референсного репозитория: Vue-приложение, API-клиент, паттерны UI |
 | `source/pdf2epub-ai/` | Исходники референсного репозитория [tajirhas9/pdf2epub-ai](https://github.com/tajirhas9/pdf2epub-ai), коммит `c028c81`, без `.git` |
 | `IMPLEMENTATION_PLAN.md` | План реализации поверх брифа: архитектура, этапы с приёмкой, риски |
-| `docforge/` | ← Cargo workspace (код) — создаётся в этапе 1 плана; пока не существует |
+| `../rust/docforge/` | Cargo workspace (код): этап 1 завершён, этап 2 начат; актуальное состояние — в `../docs/RUST_STATUS.md` |
 
 ## Как распаковать
 

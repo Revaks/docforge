@@ -2,10 +2,11 @@
 
 //! Интерфейс командной строки DocForge.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use docforge_core::{extract_pdf, page_texts, write_epub, IngestError};
 
 /// DocForge — локальная работа с документами.
 #[derive(Debug, Parser)]
@@ -24,24 +25,34 @@ struct Cli {
 enum Commands {
     /// Конвертировать документ.
     Convert {
-        /// Исходный файл.
+        /// Исходный PDF-файл.
         file: PathBuf,
 
         /// Выходной формат.
         #[arg(long, value_enum)]
         to: ConvertFormat,
 
-        /// Путь выходного файла.
+        /// Путь выходного файла (по умолчанию — рядом с исходником).
         #[arg(long)]
         out: Option<PathBuf>,
 
-        /// Разрешение рендера.
+        /// Разрешение для растровых конвертеров (для PDF → EPUB не используется).
         #[arg(long, default_value_t = 200)]
         dpi: u16,
 
-        /// Языки распознавания.
-        #[arg(long, default_value = "ru,en")]
+        /// Язык содержимого документа (BCP-47, например ru или en).
+        #[arg(long, default_value = "und")]
         lang: String,
+    },
+
+    /// Показать сводку или текстовый слой PDF.
+    Inspect {
+        /// Исходный PDF-файл.
+        file: PathBuf,
+
+        /// Вывести извлечённый текст постранично.
+        #[arg(long)]
+        text: bool,
     },
 
     /// Оцифровать скан или изображение.
@@ -127,12 +138,165 @@ fn not_implemented(command: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn validate_pdf_input(path: &Path) -> Result<(), ExitCode> {
+    match path.try_exists() {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("Ошибка: файл не найден: {}", path.display());
+            return Err(ExitCode::from(3));
+        }
+        Err(error) => {
+            eprintln!("Ошибка проверки файла «{}»: {error}", path.display());
+            return Err(ExitCode::FAILURE);
+        }
+    }
+
+    if !path.is_file() {
+        eprintln!("Ошибка: ожидается PDF-файл, получен не файл: {}", path.display());
+        return Err(ExitCode::from(3));
+    }
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+    {
+        eprintln!("Ошибка: поддерживается только входной PDF-файл: {}", path.display());
+        return Err(ExitCode::from(3));
+    }
+
+    Ok(())
+}
+
+fn report_ingest_error(error: IngestError) -> ExitCode {
+    let code = match &error {
+        IngestError::FileNotFound(_) => 3,
+        IngestError::Bind(_) => 2,
+        _ => 1,
+    };
+    eprintln!("Ошибка чтения PDF: {error}");
+    ExitCode::from(code)
+}
+
+fn run_convert(
+    input: &Path,
+    target: ConvertFormat,
+    output: Option<PathBuf>,
+    language: &str,
+) -> ExitCode {
+    match target {
+        ConvertFormat::Epub => {}
+        ConvertFormat::Docx => return not_implemented("convert --to docx"),
+        ConvertFormat::Pdf => return not_implemented("convert --to pdf"),
+    }
+
+    if let Err(code) = validate_pdf_input(input) {
+        return code;
+    }
+
+    let output = output.unwrap_or_else(|| default_output_path(input, "epub"));
+    if paths_refer_to_same_file(input, &output) {
+        eprintln!("Ошибка: выходной файл не должен перезаписывать исходный PDF.");
+        return ExitCode::from(3);
+    }
+
+    let document = match extract_pdf(input, language) {
+        Ok(document) => document,
+        Err(error) => return report_ingest_error(error),
+    };
+    let bytes = match write_epub(&document) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("Ошибка сборки EPUB: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(error) = std::fs::write(&output, bytes) {
+        eprintln!("Ошибка записи «{}»: {error}", output.display());
+        return ExitCode::FAILURE;
+    }
+
+    println!("EPUB создан: {}", output.display());
+    ExitCode::SUCCESS
+}
+
+fn run_inspect(input: &Path, show_text: bool) -> ExitCode {
+    if let Err(code) = validate_pdf_input(input) {
+        return code;
+    }
+
+    let pages = match page_texts(input) {
+        Ok(pages) => pages,
+        Err(error) => return report_ingest_error(error),
+    };
+
+    if show_text {
+        for page in &pages {
+            println!(
+                "--- Страница {} ({:.1} × {:.1} pt) ---",
+                page.index + 1,
+                page.width_pt,
+                page.height_pt
+            );
+            println!("{}", page.text.trim());
+        }
+    } else {
+        let pages_with_text = pages
+            .iter()
+            .filter(|page| !page.text.trim().is_empty())
+            .count();
+        let character_count = pages.iter().map(|page| page.text.chars().count()).sum::<usize>();
+        println!("Файл: {}", input.display());
+        println!("Страниц: {}", pages.len());
+        println!("Страниц с текстом: {pages_with_text}");
+        println!("Символов текстового слоя: {character_count}");
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn default_output_path(input: &Path, extension: &str) -> PathBuf {
+    let mut output = input.to_path_buf();
+    output.set_extension(extension);
+    output
+}
+
+fn paths_refer_to_same_file(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+
+    fn identity(path: &Path) -> Option<PathBuf> {
+        if let Ok(path) = path.canonicalize() {
+            return Some(path);
+        }
+        let file_name = path.file_name()?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Some(parent.canonicalize().ok()?.join(file_name))
+    }
+
+    match (identity(left), identity(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Convert { .. } => not_implemented("convert"),
+        Commands::Convert {
+            file,
+            to,
+            out,
+            lang,
+            ..
+        } => run_convert(&file, to, out, &lang),
+
+        Commands::Inspect { file, text } => run_inspect(&file, text),
 
         Commands::Digitize { .. } => not_implemented("digitize"),
 
@@ -164,16 +328,31 @@ mod tests {
 
     #[test]
     fn parses_convert_command() {
-        let cli = Cli::try_parse_from(["docforge", "convert", "book.pdf", "--to", "docx"])
+        let cli = Cli::try_parse_from(["docforge", "convert", "book.pdf", "--to", "epub"])
             .expect("parse convert command");
 
         assert!(matches!(
             cli.command,
             Commands::Convert {
-                to: ConvertFormat::Docx,
+                to: ConvertFormat::Epub,
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn parses_inspect_with_text_flag() {
+        let cli = Cli::try_parse_from(["docforge", "inspect", "book.pdf", "--text"])
+            .expect("parse inspect command");
+        assert!(matches!(cli.command, Commands::Inspect { text: true, .. }));
+    }
+
+    #[test]
+    fn chooses_epub_extension_for_default_output() {
+        assert_eq!(
+            default_output_path(Path::new("/tmp/book.pdf"), "epub"),
+            PathBuf::from("/tmp/book.epub")
+        );
     }
 
     #[test]
