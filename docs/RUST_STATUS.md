@@ -8,13 +8,13 @@
 - Этап 2 в работе: реализованы **PDF с текстовым слоем → `DocumentSpec` → EPUB 3
   или DOCX**, DOCX reader/writer, `inspect`, DOCX → PDF через LibreOffice и
   `epub-check` через внешний EPUBCheck.
-- Базовая реализация DOCX parser/writer прошла fmt, strict Clippy и tests на
-  Ubuntu/Windows в [CI run 50405204012](https://github.com/Revaks/docforge/actions/runs/50405204012).
-  Последние изменения (layout heuristics, внешние CLI команды, e2e и CI setup)
-  ожидают отдельного запуска CI; они пока не подтверждены.
-- Новые synthetic tests покрывают две колонки, простую таблицу, PDF → EPUB/DOCX,
-  DOCX readback, ZIP/XML/OPC-проверку и DOCX → PDF. Ubuntu CI настроен требовать
-  LibreOffice; остаётся подтвердить run и приёмку на реальном PDF/DOCX.
+- Последний CI run [50408050562](https://github.com/Revaks/docforge/actions/runs/50408050562)
+  прошёл на Ubuntu и Windows: fmt, strict Clippy, все tests и CLI `--help`.
+  Ubuntu устанавливал LibreOffice; e2e-тест требовал успешный DOCX → PDF и
+  проверил полученный файл через PDFium. Windows проверил optional-tool path.
+- Synthetic tests покрывают две колонки, простую таблицу, PDF → EPUB/DOCX,
+  DOCX readback и независимую ZIP/XML/OPC-проверку. Этап 2 всё ещё не принят:
+  нет реального входного PDF/DOCX для ручной приёмки.
 - OCR, compare, редактор и полноценный Web API ещё не реализованы.
 
 ## Что добавлено в этапе 2
@@ -79,11 +79,11 @@
 - CI workflow в корне `.github/workflows/docforge.yml` запускает fmt/clippy/test
   и CLI help на Ubuntu и Windows; Python устанавливается явно, LibreOffice Writer
   — на Ubuntu для обязательного DOCX → PDF smoke test.
-- [CI run 50405204012](https://github.com/Revaks/docforge/actions/runs/50405204012)
-  подтверждает базовый предыдущий набор на Ubuntu и Windows: fmt, strict Clippy,
-  tests и CLI `--help`. Это не проверяет текущие незакоммиченные изменения.
-- В текущей среде `rustc`, `cargo` и `rustfmt` отсутствуют; новые изменения нужно
-  подтвердить актуальными GitHub Actions runs перед приёмкой.
+- [CI run 50408050562](https://github.com/Revaks/docforge/actions/runs/50408050562)
+  подтвердил текущий набор на обеих ОС, включая fmt, strict Clippy, tests и CLI
+  `--help`; Ubuntu run включал обязательный DOCX → PDF через LibreOffice.
+- Локально `rustc`, `cargo` и `rustfmt` отсутствуют; дальнейшие Rust-проверки
+  выполняются через GitHub Actions.
 
 ## Ограничения конвертеров
 

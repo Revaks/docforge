@@ -33,12 +33,14 @@ CLI e2e-тест создаёт синтетический PDF, конверти
 DOCX обратно, проверяет ZIP/XML и OPC-ссылки независимым Python stdlib validator,
 а также читает внешний DEFLATE DOCX. GitHub Actions готовит Python; Ubuntu job
 устанавливает LibreOffice и требует успешную DOCX → PDF конвертацию с проверкой
-выходного PDF, Windows проверяет честный optional-tool путь. EPUBCheck запускается,
+выходного PDF, Windows проверяет optional-tool путь. Актуальный
+[CI run 50408050562](https://github.com/Revaks/docforge/actions/runs/50408050562)
+прошёл на Ubuntu и Windows, включая strict Clippy и все tests. EPUBCheck запускается,
 если найден; иначе независимая структурная/XML-проверка остаётся обязательной.
 
 Реального PDF/DOCX-образца в рабочем дереве нет. Поэтому synthetic/CI coverage
 не заменяет приёмку на реальном PDF и фактическую проверку DOCX в Word/LibreOffice.
-Этап 2 пока не считать принятым до реального документа и зелёного актуального CI.
+Этап 2 не считать принятым до проверки на реальном документе.
 
 **Проверяй каждый срез на Rust stable.** В этой среде `rustc`, `cargo` и
 `rustfmt` отсутствуют, поэтому локальные Cargo-команды недоступны. Выполняй их
@@ -86,13 +88,13 @@ Ubuntu и Windows; количество `#[test]`-атрибутов не явл
    кодом 2 при отсутствии. CLI e2e обязателен независимо: Python stdlib проверяет
    CRC ZIP, `mimetype` первой записью STORE, XML/XHTML, manifest/spine и ссылки
    навигации. EPUBCheck остаётся optional в окружениях, где не установлен.
-6. **Приёмка этапа:** synthetic PDF → EPUB/DOCX → DOCX readback и independent
-   checks добавлены в CLI e2e; Ubuntu CI проверяет открытие DOCX через реальный
-   LibreOffice DOCX → PDF. Остаются реальная PDF-файл/проверка выхода на нём,
-   проверка DOCX на реальном Word/LibreOffice документе, финальный актуальный CI и
-   соответствующие результаты EPUBCheck либо независимой ручной проверки. До
-   этого не помечать этап 2 завершённым; README и `docs/RUST_STATUS.md` синхронно
-   обновить после результатов.
+6. **Приёмка этапа:** synthetic PDF → EPUB/DOCX → DOCX readback и независимые
+   checks добавлены в CLI e2e; Ubuntu CI успешно открыл созданный DOCX через
+   LibreOffice DOCX → PDF. CI run 50408050562 зелёный на Ubuntu/Windows, а Python
+   stdlib validator независимо проверил ZIP/XML/OPC и EPUB-ссылки. Остаются
+   реальная PDF-файл и проверка PDF → EPUB/DOCX на нём, плюс DOCX на реальном
+   входном документе. До этого этап 2 не помечать завершённым; при появлении
+   образца провести приёмку и обновить `docs/RUST_STATUS.md`.
 
 Для PDF алгоритма можно читать `nextjs-prototype/src/lib/pdf-read.ts`; DOCX/EPUB
 ориентиры — `docx-read.ts`, `docx-write.ts`, `epub-write.ts`. Переносить нужно
