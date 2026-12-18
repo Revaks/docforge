@@ -35,17 +35,17 @@ jobs:
               cat clippy.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            message=$(python3 - <<'PY'
+            diagnostics=$(python3 - <<'PY'
           from pathlib import Path
           text = Path("clippy.log").read_text(errors="replace")
-          truncated = len(text) > 3000
-          text = text[-3000:]
-          if truncated:
-              text = "[last 3000 characters of clippy output]\n" + text
-          print(text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+          chunk_size = 2500
+          for index, start in enumerate(range(0, len(text), chunk_size), 1):
+              chunk = text[start:start + chunk_size]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Clippy diagnostics {index}::{escaped}")
           PY
           )
-            printf '::error title=Clippy diagnostics::%s\n' "$message"
+            printf '%s\n' "$diagnostics"
           fi
           rm -f clippy.log
           exit "$status"
