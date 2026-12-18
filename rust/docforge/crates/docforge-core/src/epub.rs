@@ -251,9 +251,9 @@ fn package_xml(
         escape_xml(language),
     );
     if !document.author.trim().is_empty() {
-        write!(
+        writeln!(
             &mut result,
-            "<dc:creator>{}</dc:creator>\n",
+            "<dc:creator>{}</dc:creator>",
             escape_xml(document.author.trim())
         )
         .expect("writing into a String cannot fail");
@@ -267,9 +267,9 @@ fn package_xml(
     )
     .expect("writing into a String cannot fail");
     for chapter in chapters {
-        write!(
+        writeln!(
             &mut result,
-            "<item id=\"{}\" href=\"{}\" media-type=\"application/xhtml+xml\"/>\n",
+            "<item id=\"{}\" href=\"{}\" media-type=\"application/xhtml+xml\"/>",
             chapter.id, chapter.file_name
         )
         .expect("writing into a String cannot fail");
@@ -597,7 +597,7 @@ mod tests {
 
         let mut local_offset = 0;
         let mut local_count = 0_u16;
-        while &bytes[local_offset..local_offset + 4] == &b"PK\x03\x04"[..] {
+        while bytes[local_offset..local_offset + 4] == b"PK\x03\x04" {
             assert_eq!(read_u16(bytes, local_offset + 8), 0, "entry must use STORE");
             let expected_crc = read_u32(bytes, local_offset + 14);
             let compressed_size = usize::try_from(read_u32(bytes, local_offset + 18)).unwrap();
