@@ -182,8 +182,9 @@ pub fn find_cyrillic_font() -> Option<PathBuf> {
         PathBuf::from("/Library/Fonts/Arial.ttf"),
     ];
     if let Some(home) = env::var_os("HOME") {
-        candidates.push(PathBuf::from(home).join(".local/share/fonts/DejaVuSans.ttf"));
-        candidates.push(PathBuf::from(home).join(".fonts/DejaVuSans.ttf"));
+        let home = PathBuf::from(home);
+        candidates.push(home.join(".local/share/fonts/DejaVuSans.ttf"));
+        candidates.push(home.join(".fonts/DejaVuSans.ttf"));
     }
     if let Some(windir) = env::var_os("WINDIR") {
         let fonts = PathBuf::from(windir).join("Fonts");
