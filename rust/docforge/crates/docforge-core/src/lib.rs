@@ -17,10 +17,9 @@ pub use model::{
     BBox, Block, BlockKind, DocumentSpec, ImageRef, Meta, PageSpec, Span, FORMAT_VERSION,
 };
 pub use ocr::{
-    group_ocr_words, map_tesseract_languages, parse_tesseract_tsv, OcrEngine, OcrError,
-    OcrLine, OcrParagraph, OcrWord, TesseractCli,
+    group_ocr_words, map_tesseract_languages, parse_tesseract_tsv, OcrEngine, OcrError, OcrLine,
+    OcrParagraph, OcrWord, TesseractCli,
 };
 pub use searchable_pdf::{
-    find_cyrillic_font, write_searchable_pdf, write_searchable_pdf_with_font,
-    SearchablePdfError,
+    find_cyrillic_font, write_searchable_pdf, write_searchable_pdf_with_font, SearchablePdfError,
 };

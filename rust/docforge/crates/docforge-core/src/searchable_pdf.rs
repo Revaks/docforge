@@ -28,10 +28,7 @@ pub enum SearchablePdfError {
         source: image::ImageError,
     },
     #[error("could not read embeddable TrueType font «{path}»: {source}")]
-    FontIo {
-        path: PathBuf,
-        source: io::Error,
-    },
+    FontIo { path: PathBuf, source: io::Error },
     #[error("no embeddable TrueType font with Cyrillic support was found; install DejaVu Sans or set DOCFORGE_FONT_PATH")]
     FontNotFound,
     #[error("font «{0}» is not a TrueType font supported for PDF embedding")]
@@ -75,25 +72,31 @@ pub fn write_searchable_pdf_with_font(
     let unicode_cmap = make_unicode_cmap(&character_codes);
     let mut pdf = PdfBuilder::default();
 
-    let font_file_id = pdf.add_stream(
-        &format!("/Length1 {}", font_bytes.len()),
-        &font_bytes,
-    )?;
-    let font_descriptor_id = pdf.add_object(format!(
-        "<< /Type /FontDescriptor /FontName /DocForgeSans /Flags 32 \
+    let font_file_id = pdf.add_stream(&format!("/Length1 {}", font_bytes.len()), &font_bytes)?;
+    let font_descriptor_id = pdf.add_object(
+        format!(
+            "<< /Type /FontDescriptor /FontName /DocForgeSans /Flags 32 \
          /FontBBox [-1021 -463 1793 1232] /ItalicAngle 0 /Ascent 928 \
          /Descent -236 /CapHeight 729 /StemV 80 /FontFile2 {font_file_id} 0 R >>"
-    ).into_bytes())?;
-    let cid_font_id = pdf.add_object(format!(
-        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DocForgeSans \
+        )
+        .into_bytes(),
+    )?;
+    let cid_font_id = pdf.add_object(
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DocForgeSans \
          /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
          /FontDescriptor {font_descriptor_id} 0 R /DW 1000 /CIDToGIDMap /Identity >>"
-    ).into_bytes())?;
+        )
+        .into_bytes(),
+    )?;
     let to_unicode_id = pdf.add_stream("", &unicode_cmap)?;
-    let type0_font_id = pdf.add_object(format!(
-        "<< /Type /Font /Subtype /Type0 /BaseFont /DocForgeSans /Encoding /Identity-H \
+    let type0_font_id = pdf.add_object(
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /DocForgeSans /Encoding /Identity-H \
          /DescendantFonts [{cid_font_id} 0 R] /ToUnicode {to_unicode_id} 0 R >>"
-    ).into_bytes())?;
+        )
+        .into_bytes(),
+    )?;
     let pages_id = pdf.reserve_object()?;
     let mut page_ids = Vec::with_capacity(document.pages.len());
 
@@ -154,9 +157,8 @@ pub fn write_searchable_pdf_with_font(
         )
         .into_bytes(),
     )?;
-    let catalog_id = pdf.add_object(format!(
-        "<< /Type /Catalog /Pages {pages_id} 0 R >>"
-    ).into_bytes())?;
+    let catalog_id =
+        pdf.add_object(format!("<< /Type /Catalog /Pages {pages_id} 0 R >>").into_bytes())?;
     pdf.finish(catalog_id)
 }
 
@@ -195,17 +197,14 @@ pub fn find_cyrillic_font() -> Option<PathBuf> {
 }
 
 fn is_font_candidate(path: &Path) -> bool {
-    fs::read(path)
-        .is_ok_and(|bytes| is_true_type_font(&bytes))
+    fs::read(path).is_ok_and(|bytes| is_true_type_font(&bytes))
 }
 
 fn is_true_type_font(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x00, 0x01, 0x00, 0x00]) || bytes.starts_with(b"true")
 }
 
-fn compress_rgb_image(
-    image: DynamicImage,
-) -> Result<(u32, u32, Vec<u8>), SearchablePdfError> {
+fn compress_rgb_image(image: DynamicImage) -> Result<(u32, u32, Vec<u8>), SearchablePdfError> {
     let rgb = image.to_rgb8();
     let width = rgb.width();
     let height = rgb.height();
@@ -249,7 +248,11 @@ fn make_page_content(page: &crate::model::PageSpec) -> String {
         page.width_pt, page.height_pt
     );
     for block in &page.blocks {
-        let lines: Vec<&str> = block.text.lines().filter(|line| !line.trim().is_empty()).collect();
+        let lines: Vec<&str> = block
+            .text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
         if lines.is_empty() {
             continue;
         }
@@ -331,7 +334,8 @@ impl PdfBuilder {
         let mut offsets = Vec::with_capacity(object_count);
         for (index, body) in self.objects.into_iter().enumerate() {
             let body = body.ok_or(SearchablePdfError::TooManyObjects)?;
-            let offset = u64::try_from(output.len()).map_err(|_| SearchablePdfError::PdfTooLarge)?;
+            let offset =
+                u64::try_from(output.len()).map_err(|_| SearchablePdfError::PdfTooLarge)?;
             if offset > 9_999_999_999 {
                 return Err(SearchablePdfError::PdfTooLarge);
             }
@@ -340,7 +344,8 @@ impl PdfBuilder {
             output.extend_from_slice(&body);
             output.extend_from_slice(b"\nendobj\n");
         }
-        let xref_offset = u64::try_from(output.len()).map_err(|_| SearchablePdfError::PdfTooLarge)?;
+        let xref_offset =
+            u64::try_from(output.len()).map_err(|_| SearchablePdfError::PdfTooLarge)?;
         if xref_offset > 9_999_999_999 {
             return Err(SearchablePdfError::PdfTooLarge);
         }

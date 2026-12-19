@@ -25,10 +25,7 @@ pub enum DigitizeError {
     #[error("DPI must be in the range 1..=1200, got {0}")]
     InvalidDpi(u16),
     #[error("could not read input «{path}»: {source}")]
-    Io {
-        path: PathBuf,
-        source: io::Error,
-    },
+    Io { path: PathBuf, source: io::Error },
     #[error("could not decode raster «{path}»: {source}")]
     Image {
         path: PathBuf,
@@ -104,10 +101,9 @@ pub fn digitize_path(
 
     for (index, source) in pages.into_iter().enumerate() {
         let image = match source {
-            InputPage::Raster(path) => image::open(&path).map_err(|source| DigitizeError::Image {
-                path,
-                source,
-            })?,
+            InputPage::Raster(path) => {
+                image::open(&path).map_err(|source| DigitizeError::Image { path, source })?
+            }
             InputPage::Pdf {
                 path,
                 index: page_index,
@@ -134,12 +130,11 @@ pub fn digitize_path(
 
         let raster_path = assets.path().join(format!("page-{:04}.png", index + 1));
         save_png_exclusive(&image, &raster_path)?;
-        let raster_path = normalized_absolute_path(&raster_path).map_err(|source| {
-            DigitizeError::Io {
+        let raster_path =
+            normalized_absolute_path(&raster_path).map_err(|source| DigitizeError::Io {
                 path: raster_path.clone(),
                 source,
-            }
-        })?;
+            })?;
         let paragraphs = engine.recognize(&raster_path, image_width, image_height, language)?;
 
         let scale = 72.0 / f32::from(dpi);
@@ -398,8 +393,8 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::ocr::{OcrParagraph, OcrLine};
     use crate::model::BBox;
+    use crate::ocr::{OcrLine, OcrParagraph};
 
     #[derive(Default)]
     struct FakeOcr {
@@ -467,7 +462,10 @@ mod tests {
         assert_eq!(document.pages[1].index, 1);
         assert!(document.pages.iter().all(|page| {
             page.blocks[0].text == "recognized text"
-                && page.image.as_ref().is_some_and(|image| Path::new(&image.path).is_file())
+                && page
+                    .image
+                    .as_ref()
+                    .is_some_and(|image| Path::new(&image.path).is_file())
         }));
         assert_eq!(*engine.dimensions.lock().unwrap(), vec![(2, 2), (3, 2)]);
         assert_eq!(fs::read(first).unwrap(), first_bytes);
@@ -564,7 +562,10 @@ mod tests {
     fn recognizes_supported_image_extensions_case_insensitively() {
         for extension in ["png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp"] {
             assert!(is_supported_image(Path::new(&format!("scan.{extension}"))));
-            assert!(is_supported_image(Path::new(&format!("scan.{}", extension.to_uppercase()))));
+            assert!(is_supported_image(Path::new(&format!(
+                "scan.{}",
+                extension.to_uppercase()
+            ))));
         }
         assert!(!is_supported_image(Path::new("scan.gif")));
     }

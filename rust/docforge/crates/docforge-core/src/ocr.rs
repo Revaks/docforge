@@ -53,17 +53,16 @@ pub struct OcrParagraph {
 #[derive(Debug, Error)]
 pub enum OcrError {
     #[error("Tesseract is not installed or could not be started ({program}): {source}")]
-    ToolNotFound {
-        program: String,
-        source: io::Error,
-    },
+    ToolNotFound { program: String, source: io::Error },
     #[error("Tesseract timed out after {timeout_secs} seconds")]
     TimedOut { timeout_secs: u64 },
     #[error("Tesseract process failed (exit code {code:?}): {stderr}")]
     ProcessFailed { code: Option<i32>, stderr: String },
     #[error("Tesseract language data is missing for {languages}: {stderr}")]
     LanguageDataMissing { languages: String, stderr: String },
-    #[error("unsupported OCR language tag «{0}»; try a supported BCP-47 tag such as ru, en, pl or de")]
+    #[error(
+        "unsupported OCR language tag «{0}»; try a supported BCP-47 tag such as ru, en, pl or de"
+    )]
     UnsupportedLanguage(String),
     #[error("invalid Tesseract TSV at line {line}: {message}")]
     InvalidTsv { line: usize, message: String },
@@ -102,11 +101,15 @@ pub fn map_tesseract_languages(language: &str) -> Result<String, OcrError> {
         let primary = subtags[0].to_ascii_lowercase();
         if primary.len() < 2
             || primary.len() > 8
-            || !primary.chars().all(|character| character.is_ascii_alphabetic())
+            || !primary
+                .chars()
+                .all(|character| character.is_ascii_alphabetic())
             || subtags.iter().any(|subtag| {
                 subtag.is_empty()
                     || subtag.len() > 8
-                    || !subtag.chars().all(|character| character.is_ascii_alphanumeric())
+                    || !subtag
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric())
             })
         {
             return Err(OcrError::UnsupportedLanguage(tag.to_string()));
@@ -208,7 +211,9 @@ pub fn parse_tesseract_tsv(
     let mut words = Vec::new();
     for (line_index, raw_line) in tsv.lines().enumerate() {
         let line_number = line_index + 1;
-        let line = raw_line.trim_end_matches('\r').trim_start_matches('\u{feff}');
+        let line = raw_line
+            .trim_end_matches('\r')
+            .trim_start_matches('\u{feff}');
         if line.is_empty() {
             continue;
         }
@@ -301,13 +306,17 @@ pub fn group_ocr_words(words: &[OcrWord]) -> Vec<OcrParagraph> {
     let mut lines: Vec<OcrLine> = Vec::new();
     for word in ordered {
         let same_line = lines.last().is_some_and(|line| {
-            (line.page_num, line.block_num, line.paragraph_num, line.line_num)
-                == (
-                    word.page_num,
-                    word.block_num,
-                    word.paragraph_num,
-                    word.line_num,
-                )
+            (
+                line.page_num,
+                line.block_num,
+                line.paragraph_num,
+                line.line_num,
+            ) == (
+                word.page_num,
+                word.block_num,
+                word.paragraph_num,
+                word.line_num,
+            )
         });
         if same_line {
             let line = lines.last_mut().expect("line was just checked");
@@ -331,8 +340,11 @@ pub fn group_ocr_words(words: &[OcrWord]) -> Vec<OcrParagraph> {
     let mut paragraphs: Vec<OcrParagraph> = Vec::new();
     for line in lines {
         let same_paragraph = paragraphs.last().is_some_and(|paragraph| {
-            (paragraph.page_num, paragraph.block_num, paragraph.paragraph_num)
-                == (line.page_num, line.block_num, line.paragraph_num)
+            (
+                paragraph.page_num,
+                paragraph.block_num,
+                paragraph.paragraph_num,
+            ) == (line.page_num, line.block_num, line.paragraph_num)
         });
         if same_paragraph {
             let paragraph = paragraphs.last_mut().expect("paragraph was just checked");
@@ -454,12 +466,14 @@ impl TesseractCli {
                 OcrError::Io(source)
             }
         })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            OcrError::Io(io::Error::other("Tesseract stdout was not piped"))
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            OcrError::Io(io::Error::other("Tesseract stderr was not piped"))
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| OcrError::Io(io::Error::other("Tesseract stdout was not piped")))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| OcrError::Io(io::Error::other("Tesseract stderr was not piped")))?;
         let stdout_reader = read_pipe(stdout);
         let stderr_reader = read_pipe(stderr);
         let started = Instant::now();
@@ -564,7 +578,10 @@ mod tests {
     #[test]
     fn maps_bcp47_tags_and_deduplicates_languages() {
         assert_eq!(map_tesseract_languages("ru,en").unwrap(), "rus+eng");
-        assert_eq!(map_tesseract_languages("ru-RU,en-US,ru").unwrap(), "rus+eng");
+        assert_eq!(
+            map_tesseract_languages("ru-RU,en-US,ru").unwrap(),
+            "rus+eng"
+        );
         assert_eq!(map_tesseract_languages("zh-Hant").unwrap(), "chi_tra");
         assert_eq!(map_tesseract_languages("zh-CN").unwrap(), "chi_sim");
         assert!(matches!(
@@ -612,10 +629,8 @@ mod tests {
 
     #[test]
     fn missing_tesseract_executable_is_reported() {
-        let missing = std::env::temp_dir().join(format!(
-            "docforge-missing-tesseract-{}",
-            std::process::id()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("docforge-missing-tesseract-{}", std::process::id()));
         let engine = TesseractCli::with_program(missing.into_os_string());
         assert!(matches!(
             engine.recognize(Path::new("missing.png"), 10, 10, "en"),

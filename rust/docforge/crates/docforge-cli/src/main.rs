@@ -535,7 +535,10 @@ fn run_digitize(
         return ExitCode::FAILURE;
     }
 
-    println!("{format_name} создан: {} (страниц: {page_count})", output.display());
+    println!(
+        "{format_name} создан: {} (страниц: {page_count})",
+        output.display()
+    );
     ExitCode::SUCCESS
 }
 
