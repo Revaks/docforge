@@ -501,13 +501,13 @@ fn compare_resolved_pages(
         let before = match &a.source {
             PageSource::Pdf(path) => {
                 render_page(path, index, COMPARE_PAGE_RENDER_WIDTH).map_err(report_ingest_error)?
-            },
+            }
             PageSource::Raster(path) => load_raster_page(path).map_err(report_compare_error)?,
         };
         let after = match &b.source {
             PageSource::Pdf(path) => {
                 render_page(path, index, COMPARE_PAGE_RENDER_WIDTH).map_err(report_ingest_error)?
-            },
+            }
             PageSource::Raster(path) => load_raster_page(path).map_err(report_compare_error)?,
         };
         let similarity = image_similarity(&before, &after).map_err(report_compare_error)?;
