@@ -18,24 +18,20 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   input, sidecar PNG без перезаписи исходников, searchable PDF с TTF и DOCX через
   существующий writer. CLI: `docforge digitize <file|dir> --to pdf|docx
   [--out] [--lang] [--dpi 200]`.
-- Проверки этапа 3 в CI ещё не подтверждены. Не заявлять готовность до зелёного
-  `cargo fmt`, strict Clippy и полного набора тестов на Ubuntu и Windows.
+- Этап 3 прошёл `cargo fmt`, strict Clippy, весь workspace test suite и CLI `--help`
+  на Ubuntu/Windows; Linux OCR e2e обязателен и прошёл. [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782).
+  Ручная приёмка на реальных сканах/PDF и DOCX остаётся открытой.
 - Этапы 4–6: `compare`, полноценный API/jobs/SPA/editor и интеграционная приёмка.
 
 ## Ближайшие действия
 
-1. Проверить текущую ветку на CI: `cargo fmt --all --check`,
-   `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-   `cargo test --workspace --locked`, CLI `--help`. Исправить ошибки, обновить
-   `Cargo.lock` и повторить CI до успеха на обеих ОС.
-2. Убедиться, что Ubuntu OCR e2e требует успешный путь: synthetic PDF →
-   `render_page` → Tesseract `rus+eng` TSV → searchable PDF → извлечение через
-   PDFium, плюс OCR DOCX readback. Windows не должен требовать установленный
-   Tesseract; локальный тест пропускается, если нет runtime или `eng`/`rus` data.
-3. Провести отдельную ручную проверку на реальном скане/PDF и реальных DOCX.
-   Синтетические тесты не доказывают точность OCR/layout и interoperability.
-4. После стабилизации продолжить этап 4: текстовое и графическое сравнение,
-   JSON/HTML отчёты и CLI `compare`.
+1. Провести ручную проверку OCR на реальном скане/PDF и открыть созданный DOCX в
+   Word или LibreOffice. В репозитории нет реальных входных образцов; synthetic e2e
+   подтверждает интеграцию, но не точность распознавания/layout и interoperability.
+2. Дополнить приёмку этапа 2 реальными PDF/DOCX в Word/LibreOffice; сохранить
+   известные ограничения layout и DOCX roundtrip.
+3. Затем продолжить этап 4: текстовое и графическое сравнение, JSON/HTML отчёты
+   и CLI `compare`.
 
 ## Технические ограничения и установки
 
@@ -69,7 +65,7 @@ cargo run --locked -p docforge-cli -- --help
 cargo run --locked -p docforge-cli -- digitize scan.pdf --to pdf --lang ru,en
 ```
 
-В этой sandbox-копии на момент реализации нет `cargo`, `rustc` и `rustfmt`;
-локальные Rust-команды невозможны, поэтому проверять изменения CI и не отмечать
-проверки прошедшими до результата актуального workflow. Весь код и CI остаются в
-`rust/docforge` и `.github/workflows/docforge.yml`.
+В этой sandbox-копии нет `cargo`, `rustc` и `rustfmt`, поэтому локальные Rust-команды
+невозможны. Текущие проверки прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
+на Ubuntu и Windows. Весь код и CI остаются в `rust/docforge` и
+`.github/workflows/docforge.yml`.

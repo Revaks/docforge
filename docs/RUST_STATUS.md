@@ -9,9 +9,10 @@
   `inspect`, DOCX → PDF через LibreOffice и `epub-check` через EPUBCheck. PR #1
   смержен в `main` (`4b1c318`). Ручная проверка на реальных PDF/DOCX всё ещё
   нужна, поэтому ограничения layout/document interoperability остаются открытыми.
-- Этап 3: реализация OCR и `digitize` добавлена в рабочую копию; **fmt, Clippy,
-  tests и новый GitHub Actions run ещё не подтверждены**. Для завершения требуется
-  зелёный CI Ubuntu/Windows.
+- Этап 3: OCR / `digitize` реализован. `cargo fmt`, strict Clippy, полный
+  `cargo test --workspace --locked` и CLI `--help` прошли на Ubuntu и Windows;
+  обязательный Linux OCR e2e также прошёл. [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782).
+  Ручная приёмка на реальных сканах/PDF и DOCX остаётся открытой.
 - Этапы 4–6 (compare, полноценный API/UI/editor и последующая интеграционная
   приёмка) не реализованы.
 
@@ -46,13 +47,17 @@
 
 ### CI
 
-- Ubuntu workflow устанавливает `tesseract-ocr`, `tesseract-ocr-eng`,
-  `tesseract-ocr-rus`, `fonts-dejavu-core` и LibreOffice. `DOCFORGE_REQUIRE_TESSERACT=1`
-  требует пройти synthetic OCR e2e и DOCX readback.
-- Windows job не ставит Tesseract; OCR e2e пропускается при отсутствии runtime и
-  моделей, остальные compile/test проверки остаются обязательными.
-- На момент этого обновления актуальный run для изменений этапа 3 ещё не получен;
-  до его зелёного результата нельзя утверждать, что strict Clippy и тесты прошли.
+- [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
+  зелёный на Ubuntu и Windows: rustfmt, strict Clippy (`-D warnings`), весь
+  workspace test suite и CLI `--help` прошли.
+- Ubuntu устанавливает `tesseract-ocr`, модели `eng`/`rus`, `fonts-dejavu-core`
+  и LibreOffice. `DOCFORGE_REQUIRE_TESSERACT=1` делает synthetic OCR e2e
+  обязательным: PDF → PDFium render → Tesseract `rus+eng` → searchable PDF
+  с проверкой текста через PDFium и OCR DOCX с readback.
+- Windows job не ставит Tesseract; e2e пропускается при отсутствии runtime и
+  моделей, остальные compile/test проверки обязательны.
+- В sandbox локально нет `cargo`, `rustc` и `rustfmt`; Rust-проверки подтверждены
+  CI, а не локальным запуском.
 
 ## Базовые компоненты и сохранённые ограничения
 
@@ -76,22 +81,20 @@
 
 ## Оставшаяся работа
 
-1. Запустить и дождаться fmt, strict Clippy (`-D warnings`) и весь workspace test
-   suite на Ubuntu и Windows для этапа 3; исправить любые ошибки и обновить этот
-   раздел ссылками на CI.
-2. Провести ручную проверку OCR на реальных сканах/PDF и проверить качество
-   Tesseract/layout. Это отдельная пользовательская приёмка; synthetic e2e её не
-   заменяет.
-3. До закрытия этапа 2 проверить реальные PDF/DOCX в Word/LibreOffice и сохранить
+1. Провести ручную проверку OCR на реальных сканах/PDF и проверить качество
+   Tesseract/layout. Synthetic e2e подтверждает прохождение пайплайна, но не
+   точность распознавания или устойчивость на сложных макетах.
+2. До закрытия этапа 2 проверить реальные PDF/DOCX в Word/LibreOffice и сохранить
    ограничения `extract_pdf`/DOCX roundtrip.
-4. Этап 4: text/image diff, JSON/HTML reports и CLI `compare`.
-5. Этапы 5–6: API/jobs, SPA/editor и расширенная cross-platform интеграционная
+3. Этап 4: text/image diff, JSON/HTML reports и CLI `compare`.
+4. Этапы 5–6: API/jobs, SPA/editor и расширенная cross-platform интеграционная
    приёмка.
 
 ## Локальные проверки
 
-В текущем sandbox отсутствуют `cargo`, `rustc` и `rustfmt`; запуск Rust-команд
-здесь невозможен. Подтверждение делается CI на актуальной ветке:
+В текущем sandbox отсутствуют `cargo`, `rustc` и `rustfmt`, поэтому Rust-команды
+локально не запускались. Все команды ниже прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
+на Ubuntu и Windows:
 
 ```sh
 cd rust/docforge
