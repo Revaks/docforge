@@ -1,0 +1,89 @@
+name: DocForge
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust/docforge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install LibreOffice for DOCX acceptance
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libreoffice-writer
+      - run: cargo fmt --all --check
+      - name: Run clippy
+        shell: bash
+        run: |
+          status=0
+          cargo clippy --quiet --workspace --all-targets --locked -- -D warnings > clippy.log 2>&1 || status=$?
+          cat clippy.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Clippy diagnostics'
+              echo '```text'
+              cat clippy.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            diagnostics=$(python - <<'PY'
+          from pathlib import Path
+          text = Path("clippy.log").read_text(errors="replace")
+          chunk_size = 2500
+          for index, start in enumerate(range(0, len(text), chunk_size), 1):
+              chunk = text[start:start + chunk_size]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Clippy diagnostics {index}::{escaped}")
+          PY
+          )
+            printf '%s\n' "$diagnostics"
+          fi
+          rm -f clippy.log
+          exit "$status"
+      - name: Run tests
+        shell: bash
+        env:
+          DOCFORGE_REQUIRE_LIBREOFFICE: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: |
+          status=0
+          cargo test --workspace --locked > test.log 2>&1 || status=$?
+          cat test.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Test diagnostics'
+              echo '```text'
+              cat test.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            diagnostics=$(python - <<'PY'
+          from pathlib import Path
+          text = Path("test.log").read_text(errors="replace")
+          chunk_size = 2500
+          for index, start in enumerate(range(0, len(text), chunk_size), 1):
+              chunk = text[start:start + chunk_size]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Test diagnostics {index}::{escaped}")
+          PY
+          )
+            printf '%s\n' "$diagnostics"
+          fi
+          rm -f test.log
+          exit "$status"
+      - run: cargo run --locked -p docforge-cli -- --help
