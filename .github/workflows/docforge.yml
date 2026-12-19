@@ -10,6 +10,7 @@ permissions:
 jobs:
   rust:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -24,12 +25,43 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install LibreOffice for DOCX acceptance
+      - name: Install OCR, fonts and LibreOffice for acceptance
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libreoffice-writer
-      - run: cargo fmt --all --check
+          sudo apt-get install --no-install-recommends -y \
+            libreoffice-writer \
+            tesseract-ocr \
+            tesseract-ocr-eng \
+            tesseract-ocr-rus \
+            fonts-dejavu-core
+      - name: Check formatting
+        shell: bash
+        run: |
+          status=0
+          cargo fmt --all -- --check > fmt.log 2>&1 || status=$?
+          cat fmt.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Rustfmt diagnostics'
+              echo '```text'
+              cat fmt.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            diagnostics=$(python - <<'PY'
+          from pathlib import Path
+          text = Path("fmt.log").read_text(errors="replace")
+          chunk_size = 2500
+          for index, start in enumerate(range(0, len(text), chunk_size), 1):
+              chunk = text[start:start + chunk_size]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Rustfmt diagnostics {index}::{escaped}")
+          PY
+          )
+            printf '%s\n' "$diagnostics"
+          fi
+          rm -f fmt.log
+          exit "$status"
       - name: Run clippy
         shell: bash
         run: |
@@ -37,6 +69,31 @@ jobs:
           cargo clippy --quiet --workspace --all-targets --locked -- -D warnings > clippy.log 2>&1 || status=$?
           cat clippy.log
           if [ "$status" -ne 0 ]; then
+            if grep -qi "cannot update the lock file" clippy.log; then
+              cargo metadata --format-version 1 > /dev/null 2> metadata.log || true
+              git diff -- Cargo.lock > cargo-lock.diff
+              if [ -s cargo-lock.diff ]; then
+                cat cargo-lock.diff
+                {
+                  echo '### Cargo.lock resolution diagnostics'
+                  echo '```diff'
+                  cat cargo-lock.diff
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+                lock_diagnostics=$(python - <<'PY'
+          from pathlib import Path
+          text = Path("cargo-lock.diff").read_text(errors="replace")
+          chunk_size = 2500
+          for index, start in enumerate(range(0, len(text), chunk_size), 1):
+              chunk = text[start:start + chunk_size]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Cargo.lock diff {index}::{escaped}")
+          PY
+          )
+                printf '%s\n' "$lock_diagnostics"
+              fi
+              cat metadata.log 2>/dev/null || true
+            fi
             {
               echo '### Clippy diagnostics'
               echo '```text'
@@ -55,12 +112,13 @@ jobs:
           )
             printf '%s\n' "$diagnostics"
           fi
-          rm -f clippy.log
+          rm -f clippy.log metadata.log cargo-lock.diff
           exit "$status"
       - name: Run tests
         shell: bash
         env:
           DOCFORGE_REQUIRE_LIBREOFFICE: ${{ runner.os == 'Linux' && '1' || '0' }}
+          DOCFORGE_REQUIRE_TESSERACT: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: |
           status=0
           cargo test --workspace --locked > test.log 2>&1 || status=$?

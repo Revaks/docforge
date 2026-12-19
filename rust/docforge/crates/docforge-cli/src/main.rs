@@ -12,7 +12,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use docforge_core::{extract_pdf, page_texts, write_docx, write_epub, IngestError};
+use docforge_core::{
+    digitize_path, extract_pdf, page_texts, write_docx, write_epub, write_searchable_pdf,
+    DigitizeError, IngestError, OcrError, SearchablePdfError, TesseractCli,
+};
 
 const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -164,9 +167,9 @@ enum Commands {
         text: bool,
     },
 
-    /// Оцифровать скан или изображение.
+    /// Распознать PDF, изображение или каталог изображений.
     Digitize {
-        /// Исходный файл или каталог.
+        /// Исходный PDF, изображение или каталог изображений.
         file: PathBuf,
 
         /// Выходной формат.
@@ -182,7 +185,7 @@ enum Commands {
         lang: String,
 
         /// Разрешение рендера.
-        #[arg(long, default_value_t = 200)]
+        #[arg(long, default_value_t = docforge_core::DEFAULT_DPI)]
         dpi: u16,
     },
 
@@ -236,7 +239,7 @@ enum ConvertFormat {
 }
 
 /// Поддерживаемые выходные форматы оцифровки.
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum DigitizeFormat {
     Pdf,
     Docx,
@@ -420,6 +423,125 @@ fn run_convert(
     ExitCode::SUCCESS
 }
 
+fn digitize_error_exit_code(error: &DigitizeError) -> u8 {
+    match error {
+        DigitizeError::InputNotFound(_)
+        | DigitizeError::InvalidInput(_)
+        | DigitizeError::UnsupportedFormat(_)
+        | DigitizeError::InvalidDpi(_)
+        | DigitizeError::Ocr(OcrError::UnsupportedLanguage(_)) => 3,
+        DigitizeError::Ingest(IngestError::Bind(_))
+        | DigitizeError::Ocr(OcrError::ToolNotFound { .. })
+        | DigitizeError::Ocr(OcrError::LanguageDataMissing { .. }) => 2,
+        _ => 1,
+    }
+}
+
+fn report_digitize_error(error: DigitizeError) -> ExitCode {
+    let code = digitize_error_exit_code(&error);
+    eprintln!("Ошибка оцифровки: {error}");
+    ExitCode::from(code)
+}
+
+fn searchable_pdf_error_exit_code(error: &SearchablePdfError) -> u8 {
+    match error {
+        SearchablePdfError::FontNotFound | SearchablePdfError::UnsupportedFont(_) => 2,
+        SearchablePdfError::FontIo { source, .. }
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            2
+        }
+        _ => 1,
+    }
+}
+
+fn report_searchable_pdf_error(error: SearchablePdfError) -> ExitCode {
+    if searchable_pdf_error_exit_code(&error) == 2 {
+        eprintln!("Ошибка searchable PDF: {error}. Установите TTF-шрифт с кириллицей или задайте DOCFORGE_FONT_PATH.");
+        ExitCode::from(2)
+    } else {
+        eprintln!("Ошибка сборки searchable PDF: {error}");
+        ExitCode::FAILURE
+    }
+}
+
+fn default_digitize_output(input: &Path, target: DigitizeFormat) -> PathBuf {
+    let extension = match target {
+        DigitizeFormat::Pdf => "pdf",
+        DigitizeFormat::Docx => "docx",
+    };
+    if input.is_dir() {
+        let name = input
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "digitized".into());
+        let parent = input
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        return parent.join(format!("{name}.{extension}"));
+    }
+    if matches!(target, DigitizeFormat::Pdf)
+        && input
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("pdf"))
+    {
+        let stem = input
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "document".into());
+        let parent = input
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        return parent.join(format!("{stem}-searchable.pdf"));
+    }
+    default_output_path(input, extension)
+}
+
+fn run_digitize(
+    input: &Path,
+    target: DigitizeFormat,
+    output: Option<PathBuf>,
+    language: &str,
+    dpi: u16,
+) -> ExitCode {
+    let output = output.unwrap_or_else(|| default_digitize_output(input, target));
+    let engine = TesseractCli::new();
+    let document = match digitize_path(input, &output, language, dpi, &engine) {
+        Ok(document) => document,
+        Err(error) => return report_digitize_error(error),
+    };
+    let page_count = document.page_count();
+
+    let (format_name, bytes) = match target {
+        DigitizeFormat::Pdf => match write_searchable_pdf(&document) {
+            Ok(bytes) => ("searchable PDF", bytes),
+            Err(error) => return report_searchable_pdf_error(error),
+        },
+        DigitizeFormat::Docx => match write_docx(&document) {
+            Ok(bytes) => ("DOCX", bytes),
+            Err(error) => {
+                eprintln!("Ошибка сборки DOCX из OCR: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    if let Err(error) = fs::write(&output, bytes) {
+        eprintln!("Ошибка записи «{}»: {error}", output.display());
+        return ExitCode::FAILURE;
+    }
+
+    println!(
+        "{format_name} создан: {} (страниц: {page_count})",
+        output.display()
+    );
+    ExitCode::SUCCESS
+}
+
 fn run_inspect(input: &Path, show_text: bool) -> ExitCode {
     if let Err(code) = validate_pdf_input(input) {
         return code;
@@ -502,7 +624,13 @@ async fn main() -> ExitCode {
 
         Commands::Inspect { file, text } => run_inspect(&file, text),
 
-        Commands::Digitize { .. } => not_implemented("digitize"),
+        Commands::Digitize {
+            file,
+            to,
+            out,
+            lang,
+            dpi,
+        } => run_digitize(&file, to, out, &lang, dpi),
 
         Commands::Compare { .. } => not_implemented("compare"),
 
@@ -544,6 +672,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_digitize_command_options() {
+        let cli = Cli::try_parse_from([
+            "docforge",
+            "digitize",
+            "scan.pdf",
+            "--to",
+            "pdf",
+            "--out",
+            "searchable.pdf",
+            "--lang",
+            "ru,en",
+            "--dpi",
+            "300",
+        ])
+        .expect("parse digitize command");
+        assert!(matches!(
+            cli.command,
+            Commands::Digitize {
+                to: DigitizeFormat::Pdf,
+                dpi: 300,
+                lang,
+                out: Some(_),
+                ..
+            } if lang == "ru,en"
+        ));
+    }
+
+    #[test]
     fn parses_inspect_with_text_flag() {
         let cli = Cli::try_parse_from(["docforge", "inspect", "book.pdf", "--text"])
             .expect("parse inspect command");
@@ -564,6 +720,51 @@ mod tests {
         assert_eq!(
             default_output_path(Path::new("/tmp/book.docx"), "pdf"),
             PathBuf::from("/tmp/book.pdf")
+        );
+    }
+
+    #[test]
+    fn digitize_default_output_does_not_overwrite_a_pdf_or_input_directory() {
+        assert_eq!(
+            default_digitize_output(Path::new("/tmp/book.pdf"), DigitizeFormat::Pdf),
+            PathBuf::from("/tmp/book-searchable.pdf")
+        );
+        assert_eq!(
+            default_digitize_output(Path::new("/tmp/scan.jpg"), DigitizeFormat::Pdf),
+            PathBuf::from("/tmp/scan.pdf")
+        );
+
+        let temporary = TempDirectory::create("docforge-digitize-output-test").unwrap();
+        let input_dir = temporary.path().join("scans");
+        fs::create_dir(&input_dir).unwrap();
+        assert_eq!(
+            default_digitize_output(&input_dir, DigitizeFormat::Docx),
+            temporary.path().join("scans.docx")
+        );
+    }
+
+    #[test]
+    fn digitize_exit_codes_match_input_tool_and_conversion_failures() {
+        assert_eq!(
+            digitize_error_exit_code(&DigitizeError::InputNotFound(PathBuf::from("missing.png"))),
+            3
+        );
+        assert_eq!(
+            digitize_error_exit_code(&DigitizeError::Ocr(OcrError::UnsupportedLanguage(
+                "xx".into()
+            ))),
+            3
+        );
+        assert_eq!(
+            digitize_error_exit_code(&DigitizeError::Ocr(OcrError::ToolNotFound {
+                program: "tesseract".into(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing"),
+            })),
+            2
+        );
+        assert_eq!(
+            searchable_pdf_error_exit_code(&SearchablePdfError::FontNotFound),
+            2
         );
     }
 

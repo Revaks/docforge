@@ -2,75 +2,111 @@
 
 Standalone Cargo workspace для проекта DocForge (рабочее название). Материалы и
 полный план — в `../../materials/` (`PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`).
+Скрытых сетевых вызовов для обработки пользовательских документов нет.
 
 ## Состав
 
-- `crates/docforge-core` — единая модель документа (`DocumentSpec`, `PageSpec`,
-  `Block`, `BBox`, `Span`, `ImageRef`, `Meta`), PDF-ingest через PDFium, DOCX
-  reader/writer и EPUB writer. `extract_pdf` превращает текстовый слой PDF в
-  `DocumentSpec`; `write_epub` создаёт EPUB 3 с `mimetype` (STORE), OPF,
-  навигацией, XHTML-главами и CSS; `write_docx` создаёт OPC/ZIP32 DOCX, а
-  `read_docx` загружает WordprocessingML обратно в общую модель.
-- `crates/docforge-cli` — CLI `docforge`: `inspect <file> [--text]` читает текстовый
-  слой PDF; `convert <file.pdf> --to epub|docx [--out] [--lang]` создаёт EPUB или
-  DOCX из PDF; `convert <file.docx> --to pdf [--out]` вызывает LibreOffice
-  (`soffice`); `epub-check <file.epub>` запускает внешний EPUBCheck. Отсутствие
-  этих внешних программ объясняется явно с кодом 2. `digitize`, `compare` и
-  `edit` пока остаются честными заглушками.
-- `crates/docforge-server` — локальный `axum`-сервер на `127.0.0.1:8765`:
-  `GET /` — HTML-заглушка, `GET /health` — JSON статуса.
-- `../../.github/workflows/docforge.yml` — корневой GitHub Actions workflow:
-  fmt, clippy (`-D warnings`), test и CLI help на ubuntu-latest и windows-latest.
+- `crates/docforge-core` — `DocumentSpec`, PDF-ingest через PDFium, извлечение
+  текста и bbox, DOCX reader/writer, EPUB writer, `OcrEngine` и адаптер
+  `TesseractCli`. OCR поддерживает PDF и растры PNG/JPEG/TIFF/BMP/WebP;
+  изображения сохраняются в отдельную папку `.assets` без перезаписи исходников.
+  `write_searchable_pdf` встраивает растровые страницы и невидимый Unicode-текст.
+- `crates/docforge-cli` — `inspect`, `convert`, `digitize`, `epub-check`; также
+  доступны прежние заглушки `compare` и `edit`. Внешние программы запускаются
+  явно, аргументы не передаются через shell.
+- `crates/docforge-server` — локальный `axum`-сервер-заглушка.
+- `../../.github/workflows/docforge.yml` — fmt, строгий Clippy, tests и CLI help
+  на Ubuntu и Windows. Ubuntu CI устанавливает Tesseract с `eng`/`rus`, DejaVu
+  Sans и LibreOffice и требует OCR/DOCX smoke tests.
 
-### Ограничения текущих конвертеров
+## CLI
 
-- Работает с PDF, в котором уже есть текстовый слой; сканы без текста остаются
-  пустыми — для них потребуется этап OCR.
-- PDFium text segments дают измеренные bbox и font size; `extract_pdf` объединяет
-  их в строки и абзацы, распознаёт простые заголовки/списки, двухколоночный reading
-  order и целые простые таблицы из коротких выровненных ячеек. Эти эвристики
-  ограничены и не заменяют layout engine; смешанные колонки, сложные/вложенные
-  таблицы и реальные макеты требуют отдельной проверки. Без пригодных сегментов
-  остаётся текстовый fallback с примерными bbox.
-- Каждая страница становится отдельной XHTML-главой. Изображения пока не встраиваются.
+```sh
+# Сводка и текстовый слой PDF
+docforge inspect scan.pdf --text
 
-### DOCX
+# PDF → EPUB/DOCX; DOCX → PDF через LibreOffice
+docforge convert book.pdf --to epub --out book.epub --lang ru
+docforge convert book.pdf --to docx --out book.docx --lang ru
+docforge convert book.docx --to pdf --out book.pdf
 
-- `read_docx(path, lang)` читает основной `word/document.xml` из ZIP/OPC, включая
-  текст, title/heading/quote/caption/footnote styles, списки, bold/italic runs и
-  табличный текст. Чтение поддерживает ZIP STORE и DEFLATE; `write_docx` сохраняет
-  простые переносы строк и табуляции как WordprocessingML break/tab elements.
-- `write_docx` сохраняет базовые типы блоков, bold/italic, список и таблицу в
-  самодостаточный OPC/ZIP32 пакет. Картинки, сноски как отдельные части,
-  колонтитулы, сложные стили/нумерация и точная вёрстка пока не поддерживаются.
-- DOCX преобразуется в одну потоковую страницу `DocumentSpec`; для неё создаются
-  последовательные оценочные bbox, поскольку DOCX хранит reflowable layout, а не
-  измеренные координаты текста. Это отдельно от измеренных PDF bbox; fallback
-  оценки PDF используются только для страниц без пригодной сегментной геометрии.
+# Скан/PDF/одно изображение или каталог изображений → searchable PDF/DOCX
+docforge digitize scan.pdf --to pdf --lang ru,en --dpi 200 --out scan-searchable.pdf
+docforge digitize page.webp --to docx --lang pl --out page.docx
+docforge digitize ./scans --to pdf --out scans.pdf
+
+docforge epub-check book.epub
+```
+
+`digitize` принимает один PDF или PNG/JPEG/TIFF/BMP/WebP файл. Каталог
+обрабатывается как нерекурсивный набор поддержанных растров, отсортированный
+по имени; остальные файлы игнорируются. `--lang` по умолчанию равен `ru,en`.
+Для каждой страницы создаётся PNG-копия в уникальной папке
+`<output-stem>.assets[-N]`, рядом с результатом. Папка не
+перезаписывает уже существующие файлы и исходники. `PageSpec.image` ссылается на
+эти PNG. PDF рендерится через существующий PDFium `render_page`; DPI по умолчанию
+200, разрешены значения 1–1200. Языки BCP-47, например `ru,en` или `pl`,
+маппятся в идентификаторы Tesseract (`rus+eng`, `pol` и т. д.). Неизвестный тег
+отклоняется с объяснением; неизвестный язык не подставляется молча.
+
+Для `digitize --to pdf` нужен TTF-шрифт с кириллицей. Ищется DejaVu Sans,
+Liberation Sans, Arial/Segoe UI в обычных системных путях; можно задать точный
+путь переменной `DOCFORGE_FONT_PATH`. Если Tesseract/его обучающие данные или
+подходящий шрифт отсутствуют, CLI сообщает причину и возвращает код 2.
+`--to docx` использует существующий `write_docx`; текущий DOCX writer не
+встраивает страницу-растр как картинку, а сохраняет распознанные блоки текста.
+
+### Exit-коды
+
+- `0` — успех;
+- `1` — ошибка чтения, запуска/конвертации или записи;
+- `2` — отсутствует внешний инструмент, OCR traineddata или нужный шрифт;
+- `3` — невалидный/неподдерживаемый вход, язык или DPI.
+
+Для `convert <file.docx> --to pdf` нужна `soffice` (LibreOffice); для
+`epub-check` — `epubcheck` (Java). Tesseract должен быть установлен отдельно, с
+`eng`/`rus` и другими используемыми traineddata. Инструменты не устанавливаются
+автоматически.
+
+## Работа с документами и ограничения
+
+- `extract_pdf` преобразует PDF с текстовым слоем в `DocumentSpec`. PDFium text
+  segments дают bbox/font size; эвристики собирают строки и абзацы, распознают
+  простые заголовки/списки, двухколоночный reading order и короткие выровненные
+  табличные строки. Это не универсальный layout engine; сложные смешанные
+  колонки/таблицы и реальные макеты требуют ручной проверки.
+- `read_docx(path, lang)` читает основной `word/document.xml` из ZIP/OPC
+  (STORE/DEFLATE), тексты, некоторые стили, списки, bold/italic и таблицы.
+  `write_docx` создаёт OPC/ZIP32 пакет. DOCX сворачивается в одну flow-page с
+  оценочными bbox; writer пока не поддерживает изображения, отдельные footnote
+  parts, колонтитулы, сложную нумерацию и точную вёрстку.
+- OCR TSV обрабатывается на уровне слов; bbox нормализуется в `0..1`, далее
+  группируется по строкам/абзацам. Качество зависит от скана и установленных
+  Tesseract моделей; layout/reading order — начальные эвристики.
+- Searchable PDF использует изображения страниц и невидимый текстовый слой.
+  TTF встраивается целиком; качество, компактность и лицензия выбранного
+  системного шрифта зависят от среды.
 
 ## Проверка
 
 ```sh
+cd rust/docforge
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run --locked -p docforge-cli -- --help
-cargo run --locked -p docforge-cli -- inspect book.pdf --text
-cargo run --locked -p docforge-cli -- convert book.pdf --to epub --out book.epub
-cargo run --locked -p docforge-cli -- convert book.pdf --to docx --out book.docx
-cargo run --locked -p docforge-cli -- convert book.docx --to pdf --out book.pdf
-cargo run --locked -p docforge-cli -- epub-check book.epub
+cargo run --locked -p docforge-cli -- digitize scan.pdf --to pdf --lang ru,en
 ```
 
-Для последних двух команд `soffice` (LibreOffice) и `epubcheck` должны быть в
-`PATH`; оба внешних процесса ограничены таймаутом. Проверки CLI e2e используют
-Python 3 stdlib для независимой проверки ZIP/XML. GitHub Actions устанавливает
-Python явно и запускает DOCX → PDF через LibreOffice на Ubuntu; EPUBCheck
-остаётся optional, если он не установлен.
+OCR e2e пропускается локально, если Tesseract или `eng`/`rus` traineddata не
+установлены. Ubuntu CI задаёт `DOCFORGE_REQUIRE_TESSERACT=1`, устанавливает
+обе модели и требует прохода синтетического PDF → render → OCR → searchable PDF
+→ PDFium text extraction и DOCX readback. Windows не устанавливает OCR runtime;
+проверка компиляции и оставшиеся тесты выполняются там без этого внешнего
+инструмента. Python stdlib используется для независимой проверки DOCX/EPUB
+ZIP/XML/OPC в CLI e2e.
 
-Нужен Rust stable. При первом запуске PDF-операций/тестов `pdfium-bundled` скачивает
-`libpdfium` в кэш (`~/.cache/pdfium-bundled/`), поэтому нужен доступ к GitHub;
-документы пользователя никуда не передаются.
-
-Подробный статус и последующие шаги — `../../docs/RUST_STATUS.md` и
+Нужен Rust stable. При PDF-операциях/тестах `pdfium-bundled` может загрузить
+библиотеку PDFium в пользовательский кэш; содержимое документов по сети не
+передаётся. Подробный статус и дальнейшие шаги: `../../docs/RUST_STATUS.md` и
 `../../docs/NEXT_STEPS.md`.

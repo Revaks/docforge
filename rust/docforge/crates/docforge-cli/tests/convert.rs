@@ -1,8 +1,9 @@
 use std::process::{Command, Output};
 
-use docforge_core::{page_count, read_docx};
+use docforge_core::{page_count, page_texts, read_docx, TesseractCli};
 
 const CLI: &str = env!("CARGO_BIN_EXE_docforge");
+static PDFIUM_E2E_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const PYTHON_VALIDATOR: &str = r#"
 import posixpath
@@ -113,6 +114,36 @@ fn synthetic_pdf() -> Vec<u8> {
     pdf.into_bytes()
 }
 
+fn synthetic_ocr_pdf() -> Vec<u8> {
+    let stream = "BT /F1 40 Tf 1 0 0 1 45 690 Tm (DOCFORGE OCR TEST 123) Tj ET\n";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{}endstream", stream.len(), stream),
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+    }
+    let xref_offset = pdf.len();
+    pdf.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len() + 1
+    ));
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Root 1 0 R /Size {} >>\nstartxref\n{xref_offset}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    pdf.into_bytes()
+}
+
 fn run_cli(args: &[&str]) -> Output {
     Command::new(CLI)
         .args(args)
@@ -122,6 +153,7 @@ fn run_cli(args: &[&str]) -> Output {
 
 #[test]
 fn cli_converts_pdf_to_valid_epub_and_docx_and_reads_deflated_docx() {
+    let _guard = PDFIUM_E2E_LOCK.lock().unwrap();
     let temporary = tempfile::tempdir().unwrap();
     let pdf_path = temporary.path().join("smoke.pdf");
     let epub_path = temporary.path().join("smoke.epub");
@@ -224,4 +256,80 @@ fn cli_converts_pdf_to_valid_epub_and_docx_and_reads_deflated_docx() {
         assert!(pdf_output_path.is_file());
         assert_eq!(page_count(&pdf_output_path).unwrap(), 1);
     }
+}
+
+#[test]
+fn cli_digitize_creates_searchable_pdf_and_docx_when_tesseract_is_available() {
+    let _guard = PDFIUM_E2E_LOCK.lock().unwrap();
+    let required = std::env::var("DOCFORGE_REQUIRE_TESSERACT").is_ok_and(|value| value == "1");
+    let languages_installed = Command::new("tesseract")
+        .args(["--list-langs"])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && ["eng", "rus"].iter().all(|language| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .any(|line| line.trim() == *language)
+                })
+        });
+    if !TesseractCli::new().is_available() || !languages_installed {
+        if required {
+            panic!("Tesseract with eng and rus trained data is required for this CI test");
+        }
+        eprintln!("Skipping OCR e2e: Tesseract or its eng/rus data is not installed");
+        return;
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let input = temporary.path().join("synthetic-scan.pdf");
+    let searchable_pdf = temporary.path().join("synthetic-searchable.pdf");
+    let docx = temporary.path().join("synthetic-ocr.docx");
+    std::fs::write(&input, synthetic_ocr_pdf()).unwrap();
+
+    let pdf_output = Command::new(CLI)
+        .arg("digitize")
+        .arg(&input)
+        .args(["--to", "pdf", "--lang", "ru,en", "--dpi", "200", "--out"])
+        .arg(&searchable_pdf)
+        .output()
+        .unwrap();
+    assert!(
+        pdf_output.status.success(),
+        "PDF → OCR → searchable PDF failed: {}{}",
+        String::from_utf8_lossy(&pdf_output.stdout),
+        String::from_utf8_lossy(&pdf_output.stderr)
+    );
+    assert_eq!(page_count(&searchable_pdf).unwrap(), 1);
+    let extracted = page_texts(&searchable_pdf).unwrap();
+    assert!(
+        extracted[0].text.to_ascii_uppercase().contains("OCR"),
+        "searchable PDF has no extractable OCR text: {:?}",
+        extracted[0].text
+    );
+
+    let docx_output = Command::new(CLI)
+        .arg("digitize")
+        .arg(&input)
+        .args(["--to", "docx", "--lang", "ru,en", "--dpi", "200", "--out"])
+        .arg(&docx)
+        .output()
+        .unwrap();
+    assert!(
+        docx_output.status.success(),
+        "PDF → OCR → DOCX failed: {}{}",
+        String::from_utf8_lossy(&docx_output.stdout),
+        String::from_utf8_lossy(&docx_output.stderr)
+    );
+    let readback = read_docx(&docx, "en").unwrap();
+    let docx_text = readback.pages[0]
+        .blocks
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        docx_text.to_ascii_uppercase().contains("OCR"),
+        "DOCX has no extracted OCR text: {docx_text:?}"
+    );
 }

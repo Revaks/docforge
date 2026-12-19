@@ -4,121 +4,104 @@
 
 ## Краткий статус
 
-- Этап 1 (workspace, модель, PDFium-ingest, CLI/server skeleton) сохранён.
-- Этап 2 в работе: реализованы **PDF с текстовым слоем → `DocumentSpec` → EPUB 3
-  или DOCX**, DOCX reader/writer, `inspect`, DOCX → PDF через LibreOffice и
-  `epub-check` через внешний EPUBCheck.
-- Последний CI run [50408050562](https://github.com/Revaks/docforge/actions/runs/50408050562)
-  прошёл на Ubuntu и Windows: fmt, strict Clippy, все tests и CLI `--help`.
-  Ubuntu устанавливал LibreOffice; e2e-тест требовал успешный DOCX → PDF и
-  проверил полученный файл через PDFium. Windows проверил optional-tool path.
-- Synthetic tests покрывают две колонки, простую таблицу, PDF → EPUB/DOCX,
-  DOCX readback и независимую ZIP/XML/OPC-проверку. Этап 2 всё ещё не принят:
-  нет реального входного PDF/DOCX для ручной приёмки.
-- OCR, compare, редактор и полноценный Web API ещё не реализованы.
+- Этап 1: workspace, единая модель, PDFium-ingest и CLI/server skeleton.
+- Этап 2: PDF с текстовым слоем → `DocumentSpec` → EPUB/DOCX; DOCX reader/writer,
+  `inspect`, DOCX → PDF через LibreOffice и `epub-check` через EPUBCheck. PR #1
+  смержен в `main` (`4b1c318`). Ручная проверка на реальных PDF/DOCX всё ещё
+  нужна, поэтому ограничения layout/document interoperability остаются открытыми.
+- Этап 3: OCR / `digitize` реализован. `cargo fmt`, strict Clippy, полный
+  `cargo test --workspace --locked` и CLI `--help` прошли на Ubuntu и Windows;
+  обязательный Linux OCR e2e также прошёл. [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782).
+  Ручная приёмка на реальных сканах/PDF и DOCX остаётся открытой.
+- Этапы 4–6 (compare, полноценный API/UI/editor и последующая интеграционная
+  приёмка) не реализованы.
 
-## Что добавлено в этапе 2
+## Этап 3 — OCR / `digitize`
 
-### `docforge-core`
+### Core
 
-- `extract.rs`: `extract_pdf` и `document_from_page_texts`. Сегменты сортируются
-  по координатам PDFium, объединяются в строки и абзацы; простые эвристики
-  распознают заголовки, списки и переносы. Добавлена оценка двухколоночного
-  reading order и коротких выровненных табличных ячеек, покрытая синтетическими
-  unit-тестами. Bbox измеренные и нормализованы в `0..1`; сложная вёрстка не
-  гарантируется.
-- `ingest.rs` добавляет в `PageText.items` сегментный текст, bbox в pt с началом
-  координат сверху слева и размер шрифта; если геометрии нет, extractor оставляет
-  текстовый fallback с примерными bbox.
-- `epub.rs`: EPUB 3 (OPF, `container.xml`, nav XHTML, XHTML-глава на страницу,
-  CSS, `dcterms:modified`, escaping текста/XML). EPUB использует внутренний
-  ZIP32 STORE writer; `mimetype` идёт первым и без сжатия.
-- `docx.rs`: OPC/ZIP32 writer и reader `word/document.xml`; чтение ZIP STORE/
-  DEFLATE, XML entities и character references, paragraph styles, lists,
-  bold/italic runs и простые таблицы; запись styles, numbering, relationships,
-  content types и базовых типов блоков. DOCX потоковая модель сворачивается в одну
-  страницу с оценочными bbox.
-- DOCX использует workspace crates `crc32fast`, `flate2` и `quick-xml`; `Cargo.lock`
-  обновлён. Тесты покрывают roundtrip, XML references/prefixes, отсутствующие и
-  некорректные части, STORE/DEFLATE и переносы/табуляции. Новый CLI e2e независимо
-  проверяет ZIP/XML/OPC-ссылки стандартной библиотекой Python.
+- `ocr.rs`: трейт `OcrEngine`, адаптер `TesseractCli` с timeout 120 секунд,
+  команда Tesseract TSV, обработка stderr/exit status и диагностика отсутствующего
+  executable/traineddata. BCP-47 alias mapping включает `ru,en` → `rus+eng`,
+  региональные варианты `zh`, распространённые языки и явный отказ для неизвестных
+  тегов. TSV parser извлекает строки уровня word, confidence и bbox, нормализует
+  координаты к `0..1`; слова собираются в строки и абзацы по TSV IDs.
+- `digitize.rs`: входной PDF рендерится через существующий `render_page` по DPI
+  (default 200); PNG/JPEG/TIFF/BMP/WebP читаются через включённые image features.
+  Каталог обрабатывает только поддержанные непосредственные файлы в сортировке по
+  имени. Каждая страница получает OCR-блоки и `PageSpec.image`; растры пишутся
+  эксклюзивно в новую `<output>.assets[-N]` папку, исходники не перезаписываются.
+- `searchable_pdf.rs`: searchable PDF содержит полноразмерный RGB-растр и
+  невидимый Unicode-текстовый слой с ToUnicode CMap; TTF встраивается в документ.
+  Используются распространённые системные DejaVu/Liberation/Arial шрифты или
+  `DOCFORGE_FONT_PATH`; отсутствие подходящего TTF объясняется и возвращает CLI
+  code 2. DOCX использует существующий `write_docx`.
+- CLI: `docforge digitize <file|dir> --to pdf|docx [--out] [--lang] [--dpi 200]`.
+  Exit codes: 0 success; 1 read/conversion/write error; 2 missing Tesseract,
+  traineddata, PDFium binding or font; 3 invalid input, format, language or DPI.
+- Тесты добавлены для mapping языка, TSV/bbox, группировки, размеров/порядка
+  файлов, исключительного assets naming, форматов, CLI args и OCR e2e. CLI e2e
+  создаёт synthetic PDF, рендерит через PDFium, запускает Tesseract с `rus+eng`,
+  проверяет searchable PDF через PDFium и проверяет OCR DOCX через `read_docx`.
+  E2E пропускается локально, если нет Tesseract или `eng`/`rus` моделей.
 
-### CLI
+### CI
 
-- `docforge inspect <file> [--text]` показывает сводку PDF или текст по страницам.
-- `docforge convert <file.pdf> --to epub|docx [--out path] [--lang und]` создаёт
-  EPUB или DOCX; расширение по умолчанию соответствует формату.
-- `docforge convert <file.docx> --to pdf [--out path]` вызывает `soffice` с
-  120-секундным timeout и безопасной передачей аргументов без shell; если
-  LibreOffice отсутствует, выводится ясная ошибка и код 2.
-- `docforge epub-check <file.epub>` вызывает `epubcheck`; отсутствующая программа
-  также даёт код 2. Без EPUBCheck остаётся обязательная независимая проверка
-  структуры/XML в тестах.
-- `digitize`, `compare`, `edit` пока заглушки. Невалидный вход/перезапись
-  исходника дают код 3; ошибки преобразования — 1; недоступный PDFium — 2.
+- [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
+  зелёный на Ubuntu и Windows: rustfmt, strict Clippy (`-D warnings`), весь
+  workspace test suite и CLI `--help` прошли.
+- Ubuntu устанавливает `tesseract-ocr`, модели `eng`/`rus`, `fonts-dejavu-core`
+  и LibreOffice. `DOCFORGE_REQUIRE_TESSERACT=1` делает synthetic OCR e2e
+  обязательным: PDF → PDFium render → Tesseract `rus+eng` → searchable PDF
+  с проверкой текста через PDFium и OCR DOCX с readback.
+- Windows job не ставит Tesseract; e2e пропускается при отсутствии runtime и
+  моделей, остальные compile/test проверки обязательны.
+- В sandbox локально нет `cargo`, `rustc` и `rustfmt`; Rust-проверки подтверждены
+  CI, а не локальным запуском.
 
-## Состояние базовых компонентов
-
-### `docforge-core`
+## Базовые компоненты и сохранённые ограничения
 
 - `model.rs`: `DocumentSpec`, `PageSpec`, `Block`, `BlockKind`, `Span`, `BBox`,
   `ImageRef`, `Meta`; JSON roundtrip и стабильные ID.
 - `ingest.rs`: `page_count`, `page_texts`, `render_page` через `pdfium-render` +
-  `pdfium-bundled`; один `static Mutex<Option<Pdfium>>` защищает от повторной
-  инициализации PDFium.
+  `pdfium-bundled`; одна `static Mutex<Option<Pdfium>>` защищает от повторной
+  инициализации PDFium. Этот singleton не изменялся.
+- `extract.rs`: bbox сегментов PDFium нормализуются; строки/абзацы, простые
+  заголовки/списки, базовый двухколоночный порядок и простые выровненные таблицы.
+  Это начальные эвристики, а не общий layout engine.
+- `docx.rs`: ZIP/OPC reader/writer, XML/relationship checks и roundtrip; DOCX
+  потоковая модель сворачивается в одну страницу с оценочными bbox. Картинки,
+  отдельные footnote parts, headers/footers, сложная нумерация и точная вёрстка
+  пока не поддерживаются.
+- `epub.rs`: EPUB 3 package с `mimetype` STORE, OPF, nav, XHTML-главами и CSS;
+  изображения в EPUB пока не встраиваются.
+- `#![forbid(unsafe_code)]` сохранён; проект остаётся standalone Rust. Новые OCR
+  зависимости не добавлены; image crate включает только PNG/JPEG/TIFF/BMP/WebP
+  функции для входных растров.
 
-### `docforge-server`
+## Оставшаяся работа
 
-- `axum` на `127.0.0.1:8765`, graceful shutdown по Ctrl+C.
-- `GET /` — HTML-заглушка, `GET /health` — JSON `{status, application, version}`.
+1. Провести ручную проверку OCR на реальных сканах/PDF и проверить качество
+   Tesseract/layout. Synthetic e2e подтверждает прохождение пайплайна, но не
+   точность распознавания или устойчивость на сложных макетах.
+2. До закрытия этапа 2 проверить реальные PDF/DOCX в Word/LibreOffice и сохранить
+   ограничения `extract_pdf`/DOCX roundtrip.
+3. Этап 4: text/image diff, JSON/HTML reports и CLI `compare`.
+4. Этапы 5–6: API/jobs, SPA/editor и расширенная cross-platform интеграционная
+   приёмка.
 
-### Инфраструктура
+## Локальные проверки
 
-- Cargo workspace из `docforge-core`, `docforge-cli`, `docforge-server`;
-  `Cargo.lock`; `#![forbid(unsafe_code)]`.
-- CI workflow в корне `.github/workflows/docforge.yml` запускает fmt/clippy/test
-  и CLI help на Ubuntu и Windows; Python устанавливается явно, LibreOffice Writer
-  — на Ubuntu для обязательного DOCX → PDF smoke test.
-- [CI run 50408050562](https://github.com/Revaks/docforge/actions/runs/50408050562)
-  подтвердил текущий набор на обеих ОС, включая fmt, strict Clippy, tests и CLI
-  `--help`; Ubuntu run включал обязательный DOCX → PDF через LibreOffice.
-- Локально `rustc`, `cargo` и `rustfmt` отсутствуют; дальнейшие Rust-проверки
-  выполняются через GitHub Actions.
+В текущем sandbox отсутствуют `cargo`, `rustc` и `rustfmt`, поэтому Rust-команды
+локально не запускались. Все команды ниже прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
+на Ubuntu и Windows:
 
-## Ограничения конвертеров
+```sh
+cd rust/docforge
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run --locked -p docforge-cli -- --help
+```
 
-- Вход — PDF с уже имеющимся текстовым слоем; сканы сохраняются пустыми.
-- Геометрия берётся из PDFium text segments; добавлены ограниченные эвристики
-  двух колонок и целых страниц с повторяющимися короткими табличными ячейками.
-  Смешанная вёрстка, сложный reading order, вложенные таблицы и реальные PDF пока
-  не покрыты; эвристики могут ошибаться.
-- Каждая входная страница превращается в отдельную XHTML-главу. Встраивание
-  изображений пока не поддерживается.
-- EPUB создаётся без сжатия содержимого, что допустимо для ZIP/EPUB, но может
-  давать более крупный файл.
-- DOCX сохраняет текст, основные типы блоков, bold/italic, простые списки и
-  табличный текст. Не поддержаны картинки, отдельные footnote parts, headers/
-  footers, сложная нумерация/стили, section/page-break layout и точная вёрстка.
-  Reader пока игнорирует namespace URI и классифицирует теги по local name;
-  custom XML entities не поддерживаются.
-- DOCX блоки читаются как одна flow page с оценочными bbox, а не как фактическая
-  визуальная раскладка Word. В writer пока нет изображений, сносок как отдельной
-  части, колонтитулов, сложной нумерации и page/section-break layout. E2E проверяет
-  XML/ZIP/OPC references, но проверка на реальном Word-документе остаётся нужна.
-- В рабочем дереве не найден реальный PDF для ручной проверки. Synthetic e2e и
-  CI-конверсия DOCX через LibreOffice не заменяют приёмку PDF → EPUB/DOCX на
-  реальном документе. EPUBCheck может отсутствовать; тогда используется
-  независимая XML/ZIP проверка, а не заявление о прохождении EPUBCheck.
-
-## Что ещё не сделано
-
-- **Этап 2 (остаётся открытым до приёмки):** прогнать PDF → EPUB/DOCX на реальном
-  PDF, проверить DOCX на реальном входном файле в Word/LibreOffice, подтвердить
-  текущий CI и запустить EPUBCheck, если он доступен. Layout heuristics остаются
-  ограниченными.
-- **Этап 3**: `OcrEngine`, Tesseract CLI, searchable PDF, `digitize`.
-- **Этап 4**: текстовый и графический diff, JSON/HTML-отчёты, `compare`.
-- **Этап 5**: API сервера, jobs, SPA и редактор.
-- **Этап 6**: e2e и фактически зелёный CI на Ubuntu/Windows.
-
-См. `docs/NEXT_STEPS.md` и `materials/IMPLEMENTATION_PLAN.md` для порядка работ.
+Подробный порядок работ: `docs/NEXT_STEPS.md` и `materials/IMPLEMENTATION_PLAN.md`.
