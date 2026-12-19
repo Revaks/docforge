@@ -183,13 +183,16 @@ fn cli_compare_docx_pages_uses_libreoffice_when_available() {
     let a = temporary.path().join("first.docx");
     let b = temporary.path().join("second.docx");
     std::fs::write(&a, write_docx(&sample_document("First paragraph")).unwrap()).unwrap();
-    std::fs::write(&b, write_docx(&sample_document("Second paragraph")).unwrap()).unwrap();
+    std::fs::write(
+        &b,
+        write_docx(&sample_document("Second paragraph")).unwrap(),
+    )
+    .unwrap();
     assert!(read_docx(&a, "en").is_ok());
     assert!(read_docx(&b, "en").is_ok());
 
     let output = run_compare(&a, &b, &["--json", "--pages"]);
-    let required = std::env::var("DOCFORGE_REQUIRE_LIBREOFFICE")
-        .is_ok_and(|value| value == "1");
+    let required = std::env::var("DOCFORGE_REQUIRE_LIBREOFFICE").is_ok_and(|value| value == "1");
     if required {
         assert!(
             output.status.success(),
@@ -242,7 +245,9 @@ fn cli_compare_accepts_images_only_with_pages() {
     std::fs::write(&broken, b"not a PNG").unwrap();
     let broken_output = run_compare(&broken, &image_b, &["--pages"]);
     assert_eq!(broken_output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&broken_output.stderr).contains("could not decode raster image"));
+    assert!(
+        String::from_utf8_lossy(&broken_output.stderr).contains("could not decode raster image")
+    );
 }
 
 fn write_png(path: &Path, color: [u8; 3]) {

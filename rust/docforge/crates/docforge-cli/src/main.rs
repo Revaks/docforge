@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use docforge_core::{
-    compare_documents, extract_pdf, image_similarity, load_raster_page, page_count, page_texts,
-    read_docx, render_page, write_docx, write_epub, write_searchable_pdf, CompareError,
-    ComparisonReport, DiffSummary, DigitizeError, DocumentSpec, IngestError, OcrError, PageComparison,
-    PageCounts, PageSimilarity, SearchablePdfError, TesseractCli, COMPARE_PAGE_RENDER_WIDTH,
-    digitize_path,
+    compare_documents, digitize_path, extract_pdf, image_similarity, load_raster_page, page_count,
+    page_texts, read_docx, render_page, write_docx, write_epub, write_searchable_pdf, CompareError,
+    ComparisonReport, DiffSummary, DigitizeError, DocumentSpec, IngestError, OcrError,
+    PageComparison, PageCounts, PageSimilarity, SearchablePdfError, TesseractCli,
+    COMPARE_PAGE_RENDER_WIDTH,
 };
 
 const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -359,17 +359,18 @@ fn validate_compare_input(path: &Path, pages: bool) -> Result<CompareInputKind, 
             eprintln!(
                 "Ошибка: неподдерживаемый формат сравнения для «{}» (ожидается PDF или DOCX{}).",
                 path.display(),
-                if pages { ", либо изображение с --pages" } else { "" }
+                if pages {
+                    ", либо изображение с --pages"
+                } else {
+                    ""
+                }
             );
             Err(ExitCode::from(3))
         }
     }
 }
 
-fn load_compare_document(
-    input: &Path,
-    kind: CompareInputKind,
-) -> Result<DocumentSpec, ExitCode> {
+fn load_compare_document(input: &Path, kind: CompareInputKind) -> Result<DocumentSpec, ExitCode> {
     match kind {
         CompareInputKind::Pdf => extract_pdf(input, "und").map_err(report_ingest_error),
         CompareInputKind::Docx => read_docx(input, "und").map_err(|error| {
@@ -461,8 +462,13 @@ fn resolve_page_source(
         }
         CompareInputKind::Docx => {
             let pdf_path = temporary.path().join(format!("{label}.pdf"));
-            convert_docx_to_pdf_with_program(input, &pdf_path, soffice_program, EXTERNAL_TOOL_TIMEOUT)
-                .map_err(|error| report_external_tool_error("LibreOffice (soffice)", error))?;
+            convert_docx_to_pdf_with_program(
+                input,
+                &pdf_path,
+                soffice_program,
+                EXTERNAL_TOOL_TIMEOUT,
+            )
+            .map_err(|error| report_external_tool_error("LibreOffice (soffice)", error))?;
             let count = page_count(&pdf_path).map_err(report_ingest_error)?;
             Ok(ResolvedPageSource {
                 source: PageSource::Pdf(pdf_path),
@@ -493,13 +499,15 @@ fn compare_resolved_pages(
 
     for index in 0..common_pages {
         let before = match &a.source {
-            PageSource::Pdf(path) => render_page(path, index, COMPARE_PAGE_RENDER_WIDTH)
-                .map_err(report_ingest_error)?,
+            PageSource::Pdf(path) => {
+                render_page(path, index, COMPARE_PAGE_RENDER_WIDTH).map_err(report_ingest_error)?
+            },
             PageSource::Raster(path) => load_raster_page(path).map_err(report_compare_error)?,
         };
         let after = match &b.source {
-            PageSource::Pdf(path) => render_page(path, index, COMPARE_PAGE_RENDER_WIDTH)
-                .map_err(report_ingest_error)?,
+            PageSource::Pdf(path) => {
+                render_page(path, index, COMPARE_PAGE_RENDER_WIDTH).map_err(report_ingest_error)?
+            },
             PageSource::Raster(path) => load_raster_page(path).map_err(report_compare_error)?,
         };
         let similarity = image_similarity(&before, &after).map_err(report_compare_error)?;
@@ -770,7 +778,10 @@ fn validate_compare_report_path(path: &Path, a: &Path, b: &Path) -> Result<(), E
         return Err(ExitCode::from(3));
     }
     if path.is_dir() {
-        eprintln!("Ошибка: путь HTML-отчёта указывает на каталог: {}", path.display());
+        eprintln!(
+            "Ошибка: путь HTML-отчёта указывает на каталог: {}",
+            path.display()
+        );
         return Err(ExitCode::FAILURE);
     }
     Ok(())
@@ -822,23 +833,13 @@ fn run_compare(
                 return ExitCode::FAILURE;
             }
         };
-        let source_a = match resolve_page_source(
-            a,
-            kind_a,
-            &temporary,
-            "a",
-            OsStr::new("soffice"),
-        ) {
+        let source_a = match resolve_page_source(a, kind_a, &temporary, "a", OsStr::new("soffice"))
+        {
             Ok(source) => source,
             Err(code) => return code,
         };
-        let source_b = match resolve_page_source(
-            b,
-            kind_b,
-            &temporary,
-            "b",
-            OsStr::new("soffice"),
-        ) {
+        let source_b = match resolve_page_source(b, kind_b, &temporary, "b", OsStr::new("soffice"))
+        {
             Ok(source) => source,
             Err(code) => return code,
         };
@@ -868,7 +869,10 @@ fn run_compare(
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         if let Err(error) = fs::create_dir_all(parent) {
-            eprintln!("Ошибка создания каталога HTML-отчёта «{}»: {error}", parent.display());
+            eprintln!(
+                "Ошибка создания каталога HTML-отчёта «{}»: {error}",
+                parent.display()
+            );
             return ExitCode::FAILURE;
         }
         if let Err(error) = fs::write(path, result.to_html()) {
@@ -886,7 +890,13 @@ fn run_compare(
             }
         }
     } else {
-        print_compare_summary(a, b, &result.diff.summary, page_comparison.as_ref(), report_path.as_deref());
+        print_compare_summary(
+            a,
+            b,
+            &result.diff.summary,
+            page_comparison.as_ref(),
+            report_path.as_deref(),
+        );
     }
     ExitCode::SUCCESS
 }
@@ -909,11 +919,7 @@ fn print_compare_summary(
     println!("Сравнение: {} ↔ {}", a.display(), b.display());
     println!(
         "Сходство текста: {:.1}% (равных: {}, добавлено: {}, удалено: {}, изменено: {})",
-        summary.similarity_percent,
-        summary.equal,
-        summary.added,
-        summary.removed,
-        summary.changed
+        summary.similarity_percent, summary.equal, summary.added, summary.removed, summary.changed
     );
     if let Some(comparison) = pages {
         let counts = comparison.page_counts;

@@ -247,12 +247,7 @@ fn myers_edits(before: &[String], after: &[String]) -> Vec<Edit> {
             };
             let mut y = x - diagonal;
 
-            while x < n
-                && y < m
-                && x >= 0
-                && y >= 0
-                && before[x as usize] == after[y as usize]
-            {
+            while x < n && y < m && x >= 0 && y >= 0 && before[x as usize] == after[y as usize] {
                 x += 1;
                 y += 1;
             }
@@ -276,9 +271,8 @@ fn myers_edits(before: &[String], after: &[String]) -> Vec<Edit> {
     for current_distance in (1..=distance).rev() {
         let current_distance_signed = current_distance as isize;
         let snapshot = &trace[current_distance];
-        let frontier_value = |diagonal: isize| {
-            snapshot[(diagonal + current_distance_signed) as usize]
-        };
+        let frontier_value =
+            |diagonal: isize| snapshot[(diagonal + current_distance_signed) as usize];
         let diagonal = x - y;
         let previous_diagonal = if diagonal == -current_distance_signed
             || (diagonal != current_distance_signed
@@ -337,7 +331,11 @@ fn fallback_edits(before: &[String], after: &[String]) -> Vec<Edit> {
         prefix += 1;
     }
     let mut suffix = 0;
-    while suffix < before.len().saturating_sub(prefix).min(after.len().saturating_sub(prefix))
+    while suffix
+        < before
+            .len()
+            .saturating_sub(prefix)
+            .min(after.len().saturating_sub(prefix))
         && before[before.len() - suffix - 1] == after[after.len() - suffix - 1]
     {
         suffix += 1;
@@ -459,10 +457,22 @@ fn round_ratio(ratio: f64) -> f32 {
 }
 
 fn summarize(entries: &[DiffEntry], total_before: usize, total_after: usize) -> DiffSummary {
-    let equal = entries.iter().filter(|entry| entry.op == DiffOp::Equal).count();
-    let added = entries.iter().filter(|entry| entry.op == DiffOp::Added).count();
-    let removed = entries.iter().filter(|entry| entry.op == DiffOp::Removed).count();
-    let changed = entries.iter().filter(|entry| entry.op == DiffOp::Changed).count();
+    let equal = entries
+        .iter()
+        .filter(|entry| entry.op == DiffOp::Equal)
+        .count();
+    let added = entries
+        .iter()
+        .filter(|entry| entry.op == DiffOp::Added)
+        .count();
+    let removed = entries
+        .iter()
+        .filter(|entry| entry.op == DiffOp::Removed)
+        .count();
+    let changed = entries
+        .iter()
+        .filter(|entry| entry.op == DiffOp::Changed)
+        .count();
     let denominator = total_before.max(total_after);
     let weighted_matches = entries
         .iter()
@@ -585,12 +595,14 @@ fn normalized_grayscale(image: &DynamicImage) -> Result<GrayImage, CompareError>
     let resized_height = (f64::from(height) * scale)
         .round()
         .clamp(1.0, f64::from(NORMALIZED_IMAGE_HEIGHT)) as u32;
-    let resized = imageops::resize(&grayscale, resized_width, resized_height, FilterType::Triangle);
-    let mut canvas = GrayImage::from_pixel(
-        NORMALIZED_IMAGE_WIDTH,
-        NORMALIZED_IMAGE_HEIGHT,
-        Luma([255]),
+    let resized = imageops::resize(
+        &grayscale,
+        resized_width,
+        resized_height,
+        FilterType::Triangle,
     );
+    let mut canvas =
+        GrayImage::from_pixel(NORMALIZED_IMAGE_WIDTH, NORMALIZED_IMAGE_HEIGHT, Luma([255]));
     let left = ((NORMALIZED_IMAGE_WIDTH - resized_width) / 2) as i64;
     let top = ((NORMALIZED_IMAGE_HEIGHT - resized_height) / 2) as i64;
     imageops::overlay(&mut canvas, &resized, left, top);
@@ -671,7 +683,9 @@ pub fn render_html_report(report: &ComparisonReport) -> String {
             );
         }
         if pages.is_empty() {
-            html.push_str("<tr><td colspan=\"3\" class=\"muted\">Нет общих страниц для сравнения.</td></tr>");
+            html.push_str(
+                "<tr><td colspan=\"3\" class=\"muted\">Нет общих страниц для сравнения.</td></tr>",
+            );
         }
         html.push_str("</tbody></table>");
     }
@@ -743,7 +757,12 @@ mod tests {
     #[test]
     fn identifies_added_removed_changed_and_unrelated_paragraphs() {
         let before = document(&["keep me", "The cat sat here", "obsolete", "alpha beta"]);
-        let after = document(&["keep me", "The cat rests here", "gamma delta", "new paragraph"]);
+        let after = document(&[
+            "keep me",
+            "The cat rests here",
+            "gamma delta",
+            "new paragraph",
+        ]);
         let result = compare_documents(&before, &after);
 
         assert_eq!(result.summary.equal, 1);
@@ -869,7 +888,10 @@ mod tests {
 
     #[test]
     fn html_escapes_user_text_and_contains_self_contained_page_table() {
-        let mut diff = compare_documents(&document(&["<script>alert('x') & \"x\"</script>"]), &document(&["<script>alert('y') & \"x\"</script>"]));
+        let mut diff = compare_documents(
+            &document(&["<script>alert('x') & \"x\"</script>"]),
+            &document(&["<script>alert('y') & \"x\"</script>"]),
+        );
         // Force a changed hunk that carries user-controlled text into both columns.
         diff.entries[0].op = DiffOp::Changed;
         diff.entries[0].similarity = 0.8;
