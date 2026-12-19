@@ -1,14 +1,26 @@
 #![forbid(unsafe_code)]
 //! DocForge: общая модель, PDF-ingest и базовые конвертеры документов.
+pub mod digitize;
 pub mod docx;
 pub mod epub;
 pub mod extract;
 pub mod ingest;
 pub mod model;
+pub mod ocr;
+pub mod searchable_pdf;
+pub use digitize::{digitize_path, DigitizeError, DEFAULT_DPI};
 pub use docx::{read_docx, write_docx, DocxError};
 pub use epub::{write_epub, EpubError};
 pub use extract::{document_from_page_texts, extract_pdf};
 pub use ingest::{page_count, page_texts, render_page, IngestError, PageText, TextItem};
 pub use model::{
     BBox, Block, BlockKind, DocumentSpec, ImageRef, Meta, PageSpec, Span, FORMAT_VERSION,
+};
+pub use ocr::{
+    group_ocr_words, map_tesseract_languages, parse_tesseract_tsv, OcrEngine, OcrError,
+    OcrLine, OcrParagraph, OcrWord, TesseractCli,
+};
+pub use searchable_pdf::{
+    find_cyrillic_font, write_searchable_pdf, write_searchable_pdf_with_font,
+    SearchablePdfError,
 };

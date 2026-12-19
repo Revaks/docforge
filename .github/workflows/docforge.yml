@@ -24,11 +24,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install LibreOffice for DOCX acceptance
+      - name: Install OCR, fonts and LibreOffice for acceptance
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libreoffice-writer
+          sudo apt-get install --no-install-recommends -y \
+            libreoffice-writer \
+            tesseract-ocr \
+            tesseract-ocr-eng \
+            tesseract-ocr-rus \
+            fonts-dejavu-core
       - run: cargo fmt --all --check
       - name: Run clippy
         shell: bash
@@ -61,6 +66,7 @@ jobs:
         shell: bash
         env:
           DOCFORGE_REQUIRE_LIBREOFFICE: ${{ runner.os == 'Linux' && '1' || '0' }}
+          DOCFORGE_REQUIRE_TESSERACT: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: |
           status=0
           cargo test --workspace --locked > test.log 2>&1 || status=$?
