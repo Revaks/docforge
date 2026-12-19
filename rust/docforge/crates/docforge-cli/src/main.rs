@@ -1097,7 +1097,7 @@ mod tests {
                 pages: true,
                 report: Some(path),
                 ..
-            } if path == PathBuf::from("comparison.html")
+            } if path == Path::new("comparison.html")
         ));
     }
 
