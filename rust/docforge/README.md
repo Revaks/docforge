@@ -7,12 +7,13 @@ Standalone Cargo workspace для проекта DocForge (рабочее наз
 ## Состав
 
 - `crates/docforge-core` — `DocumentSpec`, PDF-ingest через PDFium, извлечение
-  текста и bbox, DOCX reader/writer, EPUB writer, `OcrEngine` и адаптер
-  `TesseractCli`. OCR поддерживает PDF и растры PNG/JPEG/TIFF/BMP/WebP;
-  изображения сохраняются в отдельную папку `.assets` без перезаписи исходников.
-  `write_searchable_pdf` встраивает растровые страницы и невидимый Unicode-текст.
-- `crates/docforge-cli` — `inspect`, `convert`, `digitize`, `epub-check`; также
-  доступны прежние заглушки `compare` и `edit`. Внешние программы запускаются
+  текста и bbox, DOCX reader/writer, EPUB writer, `OcrEngine`/`TesseractCli` и
+  модуль `compare` с попараграфным diff, MAD-схожестью изображений и HTML/JSON
+  отчётами. OCR поддерживает PDF и растры PNG/JPEG/TIFF/BMP/WebP; изображения
+  сохраняются в `.assets` без перезаписи исходников. `write_searchable_pdf`
+  встраивает растровые страницы и невидимый Unicode-текст.
+- `crates/docforge-cli` — `inspect`, `convert`, `digitize`, `compare`,
+  `epub-check`; `edit` пока остаётся заглушкой. Внешние программы запускаются
   явно, аргументы не передаются через shell.
 - `crates/docforge-server` — локальный `axum`-сервер-заглушка.
 - `../../.github/workflows/docforge.yml` — fmt, строгий Clippy, tests и CLI help
@@ -35,6 +36,13 @@ docforge digitize scan.pdf --to pdf --lang ru,en --dpi 200 --out scan-searchable
 docforge digitize page.webp --to docx --lang pl --out page.docx
 docforge digitize ./scans --to pdf --out scans.pdf
 
+# Попараграфный diff; JSON в stdout и самодостаточный HTML-отчёт
+docforge compare old.pdf new.pdf --json --report reports/compare.html
+# Текст DOCX плюс схожесть соответствующих страниц через LibreOffice/PDFium
+docforge compare old.docx new.docx --pages
+# Изображения принимаются только в режиме сравнения страниц
+docforge compare scan-a.png scan-b.png --pages --json
+
 docforge epub-check book.epub
 ```
 
@@ -55,6 +63,55 @@ Liberation Sans, Arial/Segoe UI в обычных системных путях;
 подходящий шрифт отсутствуют, CLI сообщает причину и возвращает код 2.
 `--to docx` использует существующий `write_docx`; текущий DOCX writer не
 встраивает страницу-растр как картинку, а сохраняет распознанные блоки текста.
+
+### `compare`
+
+`docforge compare <a> <b> [--json] [--report <path>] [--pages]` сравнивает
+`.pdf` (текстовый слой) и `.docx` по непустым блокам в порядке страниц. Внутри
+абзаца пробелы/переводы строк сводятся к одному пробелу; регистр и пунктуация
+остаются значимыми для exact match. Diff использует bounded Myers с пределом
+512 операций редактирования; при большем расстоянии сохраняются точный общий
+префикс/суффикс, а середина обрабатывается как один edit hunk. Парные удаление и
+добавление становятся `changed`, если Unicode-aware multiset Dice similarity
+(токены из букв/цифр с lower-case) не меньше `0.5`; иначе остаются `removed` и
+`added`. В `DiffEntry.similarity` хранится доля `0..1` для `equal`/`changed`.
+
+`DiffSummary.similarity_percent` округляется до 0.1% и считается как
+`(equal + сумма similarity для changed) / max(total_before, total_after) * 100`;
+добавленные/удалённые абзацы дают нулевой вклад, два пустых текста — 100%.
+Сравнение — эвристический paragraph diff, не версионная разметка или proofread.
+Сканированный PDF без текстового слоя сравнивается как пустой текст (CLI
+предупреждает в stderr); OCR автоматически не запускается.
+
+`--json` печатает только JSON в stdout со схемой:
+
+```json
+{
+  "a": "old.pdf",
+  "b": "new.pdf",
+  "diff": { "entries": [], "summary": {} },
+  "pages": [{ "page": 1, "similarity": 99.3 }],
+  "page_counts": { "a": 1, "b": 2 }
+}
+```
+
+`page_counts` присутствует только при `--pages`; `pages` — `null` без флага и
+массив с общей страницей при его наличии. Индексы в JSON/HTML — 1-based;
+`PageSimilarity.similarity` — процент `0.0..100.0`, округлённый до одного знака.
+PDF-страницы рендерятся существующим PDFium при ширине 1100 px; входные PNG,
+JPEG, TIFF, BMP и WebP декодируются локально. У непосредственных изображений
+текстовая часть diff пустая: OCR автоматически не запускается. Изображения
+переводятся в серый, сохраняют пропорции при вписывании в белый холст 160×160,
+затем сравниваются по
+`1 - MAD/255`. Страницы сравниваются по индексу без выравнивания; хвостовые
+страницы сверх общего количества отражаются в `page_counts` и HTML сводке.
+
+Для `.docx --pages` CLI явно конвертирует обе стороны через `soffice` с таймаутом
+120 секунд и затем рендерит PDF через PDFium. Без LibreOffice возвращается exit
+code 2; сам diff DOCX без `--pages` LibreOffice не требует. `--report` создаёт
+каталоги родителя и пишет самодостаточный HTML без внешних ресурсов, с
+экранированием текста файлов/абзацев; путь отчёта не может совпадать с входным
+файлом. Успешный diff всегда имеет exit code 0, даже когда документы различаются.
 
 ### Exit-коды
 

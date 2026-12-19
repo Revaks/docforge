@@ -13,8 +13,11 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use docforge_core::{
-    digitize_path, extract_pdf, page_texts, write_docx, write_epub, write_searchable_pdf,
-    DigitizeError, IngestError, OcrError, SearchablePdfError, TesseractCli,
+    compare_documents, digitize_path, extract_pdf, image_similarity, load_raster_page, page_count,
+    page_texts, read_docx, render_page, write_docx, write_epub, write_searchable_pdf, CompareError,
+    ComparisonReport, DiffSummary, DigitizeError, DocumentSpec, IngestError, OcrError,
+    PageComparison, PageCounts, PageSimilarity, SearchablePdfError, TesseractCli,
+    COMPARE_PAGE_RENDER_WIDTH,
 };
 
 const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -81,7 +84,16 @@ impl Drop for TempDirectory {
 }
 
 fn run_external_command(command: &mut Command, timeout: Duration) -> Result<(), ExternalToolError> {
-    command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    run_external_command_with_stdio(command, timeout, Stdio::inherit(), Stdio::inherit())
+}
+
+fn run_external_command_with_stdio(
+    command: &mut Command,
+    timeout: Duration,
+    stdout: Stdio,
+    stderr: Stdio,
+) -> Result<(), ExternalToolError> {
+    command.stdout(stdout).stderr(stderr);
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ExternalToolError::NotFound
@@ -110,14 +122,22 @@ fn run_external_command(command: &mut Command, timeout: Duration) -> Result<(), 
     }
 }
 
-fn report_external_tool_error(tool: &str, error: ExternalToolError) -> ExitCode {
-    if error == ExternalToolError::NotFound {
-        eprintln!("Ошибка: программа «{tool}» не найдена в PATH.");
-        ExitCode::from(2)
-    } else {
-        eprintln!("Ошибка запуска {tool}: {error}");
-        ExitCode::FAILURE
+fn external_tool_error_exit_code(error: &ExternalToolError) -> u8 {
+    match error {
+        ExternalToolError::NotFound => 2,
+        _ => 1,
     }
+}
+
+fn report_external_tool_error(tool: &str, error: ExternalToolError) -> ExitCode {
+    let code = external_tool_error_exit_code(&error);
+    match &error {
+        ExternalToolError::NotFound => {
+            eprintln!("Ошибка: программа «{tool}» не найдена в PATH.");
+        }
+        _ => eprintln!("Ошибка запуска {tool}: {error}"),
+    }
+    ExitCode::from(code)
 }
 
 /// DocForge — локальная работа с документами.
@@ -245,6 +265,25 @@ enum DigitizeFormat {
     Docx,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompareInputKind {
+    Pdf,
+    Docx,
+    Raster,
+}
+
+#[derive(Debug)]
+enum PageSource {
+    Pdf(PathBuf),
+    Raster(PathBuf),
+}
+
+#[derive(Debug)]
+struct ResolvedPageSource {
+    source: PageSource,
+    page_count: usize,
+}
+
 fn not_implemented(command: &str) -> ExitCode {
     eprintln!("Ошибка: команда «{command}» пока не реализована.");
     ExitCode::FAILURE
@@ -289,6 +328,75 @@ fn validate_pdf_input(path: &Path) -> Result<(), ExitCode> {
     validate_input_file(path, "pdf")
 }
 
+fn validate_compare_input(path: &Path, pages: bool) -> Result<CompareInputKind, ExitCode> {
+    match path.try_exists() {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("Ошибка: файл для сравнения не найден: {}", path.display());
+            return Err(ExitCode::from(3));
+        }
+        Err(error) => {
+            eprintln!("Ошибка проверки файла «{}»: {error}", path.display());
+            return Err(ExitCode::FAILURE);
+        }
+    }
+    if !path.is_file() {
+        eprintln!("Ошибка: для сравнения требуется файл: {}", path.display());
+        return Err(ExitCode::from(3));
+    }
+
+    let extension = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match extension.as_str() {
+        "pdf" => Ok(CompareInputKind::Pdf),
+        "docx" => Ok(CompareInputKind::Docx),
+        "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" if pages => {
+            Ok(CompareInputKind::Raster)
+        }
+        "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" => {
+            eprintln!(
+                "Ошибка: растровые изображения поддерживаются только с флагом --pages: {}",
+                path.display()
+            );
+            Err(ExitCode::from(3))
+        }
+        _ => {
+            eprintln!(
+                "Ошибка: неподдерживаемый формат сравнения для «{}» (ожидается PDF или DOCX{}).",
+                path.display(),
+                if pages {
+                    ", либо изображение с --pages"
+                } else {
+                    ""
+                }
+            );
+            Err(ExitCode::from(3))
+        }
+    }
+}
+
+fn load_compare_document(input: &Path, kind: CompareInputKind) -> Result<DocumentSpec, ExitCode> {
+    match kind {
+        CompareInputKind::Pdf => extract_pdf(input, "und").map_err(report_ingest_error),
+        CompareInputKind::Docx => read_docx(input, "und").map_err(|error| {
+            eprintln!("Ошибка чтения DOCX «{}»: {error}", input.display());
+            ExitCode::FAILURE
+        }),
+        CompareInputKind::Raster => {
+            let title = input
+                .file_stem()
+                .or_else(|| input.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "Raster image".to_string());
+            Ok(DocumentSpec::new(title, "und"))
+        }
+    }
+}
+
 fn report_ingest_error(error: IngestError) -> ExitCode {
     let code = match &error {
         IngestError::FileNotFound(_) => 3,
@@ -296,6 +404,20 @@ fn report_ingest_error(error: IngestError) -> ExitCode {
         _ => 1,
     };
     eprintln!("Ошибка чтения PDF: {error}");
+    ExitCode::from(code)
+}
+
+fn compare_error_exit_code(error: &CompareError) -> u8 {
+    match error {
+        CompareError::Ingest(IngestError::FileNotFound(_)) => 3,
+        CompareError::Ingest(IngestError::Bind(_)) => 2,
+        _ => 1,
+    }
+}
+
+fn report_compare_error(error: CompareError) -> ExitCode {
+    let code = compare_error_exit_code(&error);
+    eprintln!("Ошибка сравнения страниц: {error}");
     ExitCode::from(code)
 }
 
@@ -315,7 +437,9 @@ fn convert_docx_to_pdf_with_program(
         .arg("--outdir")
         .arg(temporary.path())
         .arg(input);
-    run_external_command(&mut command, timeout)?;
+    // LibreOffice writes a success banner to stdout; keep it off the CLI stdout
+    // so `compare --json` remains a single valid JSON document.
+    run_external_command_with_stdio(&mut command, timeout, Stdio::null(), Stdio::inherit())?;
 
     let mut generated =
         temporary.path().join(input.file_name().ok_or_else(|| {
@@ -327,6 +451,78 @@ fn convert_docx_to_pdf_with_program(
     }
     fs::copy(&generated, output).map_err(|error| ExternalToolError::Io(error.to_string()))?;
     Ok(())
+}
+
+fn resolve_page_source(
+    input: &Path,
+    kind: CompareInputKind,
+    temporary: &TempDirectory,
+    label: &str,
+    soffice_program: &OsStr,
+) -> Result<ResolvedPageSource, ExitCode> {
+    match kind {
+        CompareInputKind::Pdf => {
+            let count = page_count(input).map_err(report_ingest_error)?;
+            Ok(ResolvedPageSource {
+                source: PageSource::Pdf(input.to_path_buf()),
+                page_count: count,
+            })
+        }
+        CompareInputKind::Docx => {
+            let pdf_path = temporary.path().join(format!("{label}.pdf"));
+            convert_docx_to_pdf_with_program(
+                input,
+                &pdf_path,
+                soffice_program,
+                EXTERNAL_TOOL_TIMEOUT,
+            )
+            .map_err(|error| report_external_tool_error("LibreOffice (soffice)", error))?;
+            let count = page_count(&pdf_path).map_err(report_ingest_error)?;
+            Ok(ResolvedPageSource {
+                source: PageSource::Pdf(pdf_path),
+                page_count: count,
+            })
+        }
+        CompareInputKind::Raster => {
+            let raster = load_raster_page(input).map_err(report_compare_error)?;
+            image_similarity(&raster, &raster).map_err(report_compare_error)?;
+            Ok(ResolvedPageSource {
+                source: PageSource::Raster(input.to_path_buf()),
+                page_count: 1,
+            })
+        }
+    }
+}
+
+fn compare_resolved_pages(
+    a: &ResolvedPageSource,
+    b: &ResolvedPageSource,
+) -> Result<PageComparison, ExitCode> {
+    let page_counts = PageCounts {
+        a: a.page_count,
+        b: b.page_count,
+    };
+    let common_pages = page_counts.a.min(page_counts.b);
+    let mut pages = Vec::with_capacity(common_pages);
+
+    for index in 0..common_pages {
+        let before = match &a.source {
+            PageSource::Pdf(path) => {
+                render_page(path, index, COMPARE_PAGE_RENDER_WIDTH).map_err(report_ingest_error)?
+            }
+            PageSource::Raster(path) => load_raster_page(path).map_err(report_compare_error)?,
+        };
+        let after = match &b.source {
+            PageSource::Pdf(path) => {
+                render_page(path, index, COMPARE_PAGE_RENDER_WIDTH).map_err(report_ingest_error)?
+            }
+            PageSource::Raster(path) => load_raster_page(path).map_err(report_compare_error)?,
+        };
+        let similarity = image_similarity(&before, &after).map_err(report_compare_error)?;
+        pages.push(PageSimilarity::from_ratio(index + 1, similarity));
+    }
+
+    Ok(PageComparison { page_counts, pages })
 }
 
 fn run_docx_to_pdf(input: &Path, output: Option<PathBuf>) -> ExitCode {
@@ -580,6 +776,182 @@ fn run_inspect(input: &Path, show_text: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn validate_compare_report_path(path: &Path, a: &Path, b: &Path) -> Result<(), ExitCode> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        eprintln!("Ошибка: требуется корректный путь HTML-отчёта.");
+        return Err(ExitCode::from(3));
+    }
+    if paths_refer_to_same_file(path, a) || paths_refer_to_same_file(path, b) {
+        eprintln!("Ошибка: HTML-отчёт не должен перезаписывать входной документ.");
+        return Err(ExitCode::from(3));
+    }
+    if path.is_dir() {
+        eprintln!(
+            "Ошибка: путь HTML-отчёта указывает на каталог: {}",
+            path.display()
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
+fn run_compare(
+    a: &Path,
+    b: &Path,
+    json: bool,
+    report_path: Option<PathBuf>,
+    pages: bool,
+) -> ExitCode {
+    if let Some(path) = &report_path {
+        if let Err(code) = validate_compare_report_path(path, a, b) {
+            return code;
+        }
+    }
+
+    let kind_a = match validate_compare_input(a, pages) {
+        Ok(kind) => kind,
+        Err(code) => return code,
+    };
+    let kind_b = match validate_compare_input(b, pages) {
+        Ok(kind) => kind,
+        Err(code) => return code,
+    };
+    let document_a = match load_compare_document(a, kind_a) {
+        Ok(document) => document,
+        Err(code) => return code,
+    };
+    let document_b = match load_compare_document(b, kind_b) {
+        Ok(document) => document,
+        Err(code) => return code,
+    };
+
+    if kind_a == CompareInputKind::Pdf && !has_text(&document_a) {
+        eprintln!("Предупреждение: у PDF A нет извлекаемого текстового слоя; текстовая часть diff будет пустой.");
+    }
+    if kind_b == CompareInputKind::Pdf && !has_text(&document_b) {
+        eprintln!("Предупреждение: у PDF B нет извлекаемого текстового слоя; текстовая часть diff будет пустой.");
+    }
+
+    let diff = compare_documents(&document_a, &document_b);
+    let page_comparison = if pages {
+        let temporary = match TempDirectory::create("docforge-compare") {
+            Ok(directory) => directory,
+            Err(error) => {
+                eprintln!("Ошибка создания временного каталога для сравнения страниц: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let source_a = match resolve_page_source(a, kind_a, &temporary, "a", OsStr::new("soffice"))
+        {
+            Ok(source) => source,
+            Err(code) => return code,
+        };
+        let source_b = match resolve_page_source(b, kind_b, &temporary, "b", OsStr::new("soffice"))
+        {
+            Ok(source) => source,
+            Err(code) => return code,
+        };
+        match compare_resolved_pages(&source_a, &source_b) {
+            Ok(comparison) => Some(comparison),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
+
+    let result = ComparisonReport {
+        a: a.to_string_lossy().into_owned(),
+        b: b.to_string_lossy().into_owned(),
+        diff,
+        pages: page_comparison
+            .as_ref()
+            .map(|comparison| comparison.pages.clone()),
+        page_counts: page_comparison
+            .as_ref()
+            .map(|comparison| comparison.page_counts),
+    };
+
+    if let Some(path) = &report_path {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Err(error) = fs::create_dir_all(parent) {
+            eprintln!(
+                "Ошибка создания каталога HTML-отчёта «{}»: {error}",
+                parent.display()
+            );
+            return ExitCode::FAILURE;
+        }
+        if let Err(error) = fs::write(path, result.to_html()) {
+            eprintln!("Ошибка записи HTML-отчёта «{}»: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
+
+    if json {
+        match result.to_json() {
+            Ok(serialized) => println!("{serialized}"),
+            Err(error) => {
+                eprintln!("Ошибка сериализации результата сравнения: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print_compare_summary(
+            a,
+            b,
+            &result.diff.summary,
+            page_comparison.as_ref(),
+            report_path.as_deref(),
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn has_text(document: &DocumentSpec) -> bool {
+    document
+        .pages
+        .iter()
+        .flat_map(|page| page.blocks.iter())
+        .any(|block| !block.text.trim().is_empty())
+}
+
+fn print_compare_summary(
+    a: &Path,
+    b: &Path,
+    summary: &DiffSummary,
+    pages: Option<&PageComparison>,
+    report_path: Option<&Path>,
+) {
+    println!("Сравнение: {} ↔ {}", a.display(), b.display());
+    println!(
+        "Сходство текста: {:.1}% (равных: {}, добавлено: {}, удалено: {}, изменено: {})",
+        summary.similarity_percent, summary.equal, summary.added, summary.removed, summary.changed
+    );
+    if let Some(comparison) = pages {
+        let counts = comparison.page_counts;
+        let common = counts.a.min(counts.b);
+        println!(
+            "Страниц: A — {}, B — {}; попарно сравнено — {}; только в A — {}, только в B — {}.",
+            counts.a,
+            counts.b,
+            common,
+            counts.a.saturating_sub(common),
+            counts.b.saturating_sub(common)
+        );
+        for page in comparison.pages.iter().take(20) {
+            println!("  Страница {}: {:.1}%", page.page, page.similarity);
+        }
+        if comparison.pages.len() > 20 {
+            println!("  … ещё {} страниц", comparison.pages.len() - 20);
+        }
+    }
+    if let Some(path) = report_path {
+        println!("HTML-отчёт: {}", path.display());
+    }
+}
+
 fn default_output_path(input: &Path, extension: &str) -> PathBuf {
     let mut output = input.to_path_buf();
     output.set_extension(extension);
@@ -632,7 +1004,13 @@ async fn main() -> ExitCode {
             dpi,
         } => run_digitize(&file, to, out, &lang, dpi),
 
-        Commands::Compare { .. } => not_implemented("compare"),
+        Commands::Compare {
+            a,
+            b,
+            json,
+            report,
+            pages,
+        } => run_compare(&a, &b, json, report, pages),
 
         Commands::Edit { .. } => not_implemented("edit"),
 
@@ -697,6 +1075,64 @@ mod tests {
                 ..
             } if lang == "ru,en"
         ));
+    }
+
+    #[test]
+    fn parses_compare_with_json_report_and_page_flags() {
+        let cli = Cli::try_parse_from([
+            "docforge",
+            "compare",
+            "a.pdf",
+            "b.pdf",
+            "--json",
+            "--report",
+            "comparison.html",
+            "--pages",
+        ])
+        .expect("parse compare command");
+        assert!(matches!(
+            cli.command,
+            Commands::Compare {
+                json: true,
+                pages: true,
+                report: Some(path),
+                ..
+            } if path == Path::new("comparison.html")
+        ));
+    }
+
+    #[test]
+    fn compare_missing_libreoffice_is_exit_code_two() {
+        let temporary = TempDirectory::create("docforge-compare-missing-soffice").unwrap();
+        let input = temporary.path().join("source.docx");
+        fs::write(&input, b"placeholder").unwrap();
+        let program = temporary.path().join("missing soffice executable");
+        let result = resolve_page_source(
+            &input,
+            CompareInputKind::Docx,
+            &temporary,
+            "a",
+            program.as_os_str(),
+        );
+        assert!(result.is_err(), "missing LibreOffice should be reported");
+        assert_eq!(
+            external_tool_error_exit_code(&ExternalToolError::NotFound),
+            2
+        );
+    }
+
+    #[test]
+    fn compare_maps_input_and_image_errors_to_documented_codes() {
+        assert_eq!(
+            compare_error_exit_code(&CompareError::Ingest(IngestError::FileNotFound(
+                PathBuf::from("missing.pdf"),
+            ))),
+            3
+        );
+        assert_eq!(
+            compare_error_exit_code(&CompareError::InvalidImageDimensions),
+            1
+        );
     }
 
     #[test]
