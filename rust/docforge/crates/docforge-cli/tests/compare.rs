@@ -71,8 +71,8 @@ fn run_compare(a: &Path, b: &Path, args: &[&str]) -> Output {
 fn cli_compare_json_report_and_pages_work_for_synthetic_pdfs() {
     let _guard = PDFIUM_COMPARE_LOCK.lock().unwrap();
     let temporary = tempfile::tempdir().unwrap();
-    let a = temporary.path().join("before.pdf");
-    let b = temporary.path().join("after.pdf");
+    let a = temporary.path().join("before's.pdf");
+    let b = temporary.path().join("after's.pdf");
     let report = temporary.path().join("nested/reports/compare.html");
     std::fs::write(
         &a,
