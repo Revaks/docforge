@@ -117,7 +117,7 @@ fn cli_compare_json_report_and_pages_work_for_synthetic_pdfs() {
     assert!(report.is_file());
     let html = std::fs::read_to_string(report).unwrap();
     assert!(html.contains("<meta charset=\"utf-8\">"));
-    assert!(html.contains("Сходство текста: 75.0%"));
+    assert!(html.contains("<strong>Сходство текста:</strong> 75.0%"));
     assert!(html.contains("Страниц: A — 1, B — 2"));
     assert!(html.contains("&lt;script&gt;"));
     assert!(html.contains("&amp;"));
