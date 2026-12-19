@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! DocForge: общая модель, PDF-ingest и базовые конвертеры документов.
+pub mod compare;
 pub mod digitize;
 pub mod docx;
 pub mod epub;
@@ -8,6 +9,12 @@ pub mod ingest;
 pub mod model;
 pub mod ocr;
 pub mod searchable_pdf;
+pub use compare::{
+    compare_documents, compare_page_images, compare_pdf_pages, image_similarity, load_raster_page,
+    paragraph_similarity, render_html_report, CompareError, ComparisonReport, DiffEntry, DiffOp,
+    DiffResult, DiffSummary, PageComparison, PageCounts, PageSimilarity,
+    COMPARE_PAGE_RENDER_WIDTH,
+};
 pub use digitize::{digitize_path, DigitizeError, DEFAULT_DPI};
 pub use docx::{read_docx, write_docx, DocxError};
 pub use epub::{write_epub, EpubError};

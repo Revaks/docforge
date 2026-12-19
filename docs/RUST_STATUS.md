@@ -13,8 +13,9 @@
   `cargo test --workspace --locked` и CLI `--help` прошли на Ubuntu и Windows;
   обязательный Linux OCR e2e также прошёл. [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782).
   Ручная приёмка на реальных сканах/PDF и DOCX остаётся открытой.
-- Этапы 4–6 (compare, полноценный API/UI/editor и последующая интеграционная
-  приёмка) не реализованы.
+- Этап 4: реализация `compare` добавлена в текущую ветку; финальный CI Ubuntu/
+  Windows ещё ожидается. Этапы 5–6 (полноценный API/UI/editor и расширенная
+  интеграционная приёмка) не реализованы.
 
 ## Этап 3 — OCR / `digitize`
 
@@ -59,6 +60,38 @@
 - В sandbox локально нет `cargo`, `rustc` и `rustfmt`; Rust-проверки подтверждены
   CI, а не локальным запуском.
 
+## Этап 4 — Compare
+
+- `compare.rs`: попараграфный diff непустых текстовых блоков в порядке страниц;
+  whitespace нормализуется. Bounded Myers edit script ограничен расстоянием 512;
+  при превышении остаются точные общий префикс/суффикс и консервативный middle
+  hunk. Unicode-aware multiset Dice similarity с порогом `0.5` классифицирует
+  пары `removed + added` как `changed`.
+- `DiffEntry`, `DiffSummary`, `DiffResult`, `PageSimilarity` и
+  `ComparisonReport` сериализуются в стабильный JSON. Score summary округлён до
+  0.1%: `(equal + сумма changed similarity) / max(total_before,total_after) × 100`;
+  два пустых текста дают 100%. `DiffEntry.similarity` — отношение `0..1`;
+  `PageSimilarity.similarity` — проценты `0..100` с одним десятичным знаком.
+- HTML-отчёт самодостаточен, использует inline CSS и экранирует имена файлов и
+  извлечённый текст. `--report` создаёт родительские каталоги и запрещает
+  перезапись любого входного файла.
+- `--pages`: PDFium рендерит PDF на ширине 1100 px; image formats PNG/JPEG/TIFF/
+  BMP/WebP декодируются через `image`. Grayscale-страницы вписываются с
+  сохранением пропорций в белый canvas 160×160; similarity = `1 - MAD/255`.
+  Сопоставление идёт по индексу (1-based в JSON/HTML); непарные хвостовые страницы
+  указываются через `page_counts` и в отчёте.
+- Для DOCX `--pages` использует явно вызванный `soffice` с timeout 120 секунд;
+  отсутствие LibreOffice — exit code 2. `--json` не смешивает stdout с сообщениями
+  `soffice`; warnings/errors идут в stderr. Различие документов не меняет exit code
+  0 успешного сравнения.
+- Unit-тесты покрывают diff, Unicode, пустые абзацы, bounded fallback, HTML escaping,
+  JSON roundtrip и image MAD. CLI acceptance создаёт синтетические PDF без бинарных
+  fixtures, проверяет PDFium page render, JSON-only stdout, HTML report, mismatched
+  page counts, raster inputs и DOCX/LibreOffice при наличии инструмента.
+- CI run для этапа 4 ещё не подтверждён; после завершения fmt, Clippy и тестов
+  обновить статус ссылкой на workflow. Реальная ручная приёмка документов не
+  заменяется synthetic tests.
+
 ## Базовые компоненты и сохранённые ограничения
 
 - `model.rs`: `DocumentSpec`, `PageSpec`, `Block`, `BlockKind`, `Span`, `BBox`,
@@ -86,7 +119,8 @@
    точность распознавания или устойчивость на сложных макетах.
 2. До закрытия этапа 2 проверить реальные PDF/DOCX в Word/LibreOffice и сохранить
    ограничения `extract_pdf`/DOCX roundtrip.
-3. Этап 4: text/image diff, JSON/HTML reports и CLI `compare`.
+3. После зелёного CI провести ручную приёмку compare на реальных PDF/DOCX/сканах;
+   synthetic fixtures не проверяют качество OCR и interoperability.
 4. Этапы 5–6: API/jobs, SPA/editor и расширенная cross-platform интеграционная
    приёмка.
 

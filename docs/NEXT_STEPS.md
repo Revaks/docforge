@@ -13,25 +13,28 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   `DocumentSpec` → EPUB/DOCX, DOCX reader/writer, `inspect`, DOCX → PDF через
   LibreOffice и `epub-check`. Приёмку на реальных PDF/DOCX ещё провести; сложная
   вёрстка и DOCX roundtrip остаются ограничениями.
-- Этап 3 — рабочая реализация OCR: `OcrEngine`, `TesseractCli`, языковой mapping,
-  TSV word parsing и bbox `0..1`, группировка в строки/абзацы, PDF/image/directory
-  input, sidecar PNG без перезаписи исходников, searchable PDF с TTF и DOCX через
-  существующий writer. CLI: `docforge digitize <file|dir> --to pdf|docx
-  [--out] [--lang] [--dpi 200]`.
-- Этап 3 прошёл `cargo fmt`, strict Clippy, весь workspace test suite и CLI `--help`
-  на Ubuntu/Windows; Linux OCR e2e обязателен и прошёл. [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782).
-  Ручная приёмка на реальных сканах/PDF и DOCX остаётся открытой.
-- Этапы 4–6: `compare`, полноценный API/jobs/SPA/editor и интеграционная приёмка.
+- Этап 3 смержен в `main` (PR #3, merge commit `96fd1b3`). OCR и `digitize`
+  реализованы; fmt, strict Clippy, workspace tests и обязательный Linux OCR e2e
+  прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
+  на Ubuntu/Windows. Ручная приёмка реальных сканов/PDF и DOCX остаётся открытой.
+- Этап 4 — `compare` реализован в текущей рабочей ветке; PR/финальный CI ещё
+  ожидаются. Включает bounded Myers diff, JSON/HTML отчёты, page MAD similarity,
+  PDFium и DOCX → PDF через LibreOffice.
+- Этапы 5–6: полноценный API/jobs/SPA/editor и расширенная интеграционная приёмка.
 
 ## Ближайшие действия
 
-1. Провести ручную проверку OCR на реальном скане/PDF и открыть созданный DOCX в
-   Word или LibreOffice. В репозитории нет реальных входных образцов; synthetic e2e
-   подтверждает интеграцию, но не точность распознавания/layout и interoperability.
-2. Дополнить приёмку этапа 2 реальными PDF/DOCX в Word/LibreOffice; сохранить
-   известные ограничения layout и DOCX roundtrip.
-3. Затем продолжить этап 4: текстовое и графическое сравнение, JSON/HTML отчёты
-   и CLI `compare`.
+1. Довести этап 4 до зелёного CI на Ubuntu/Windows: `cargo fmt --all --check`,
+   strict Clippy, весь workspace test suite и CLI `--help`; отдельно проверить,
+   что Ubuntu DOCX page comparison проходит с LibreOffice, а Windows остаётся
+   зелёным без требования `soffice`.
+2. После CI вручную проверить `compare` на реальных PDF/DOCX и сканах. Тесты
+   синтетических PDF/изображений проверяют интеграцию и метрику, но не качество
+   layout, OCR или реальные документы.
+3. Провести ранее отложенную ручную приёмку этапов 2–3 на реальных PDF/DOCX и
+   сканах в Word/LibreOffice; синтетические тесты её не заменяют.
+4. Затем продолжить этап 5: API/jobs, SPA/editor; этап 6 — расширенная
+   cross-platform интеграционная приёмка.
 
 ## Технические ограничения и установки
 
@@ -49,6 +52,13 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   пишутся в новую `<output-stem>.assets[-N]` папку, источники не перезаписываются.
 - `PageSpec.image` указывает на эти PNG. Текущий `write_docx` сохраняет OCR-текст,
   но не встраивает растровую страницу.
+- `compare` нормализует paragraph whitespace, использует bounded Myers (distance
+  до 512; далее общий prefix/suffix + один middle hunk) и Dice similarity с
+  threshold 0.5 для `changed`. Page similarity сравнивает страницы по индексу:
+  PDFium width 1100 px, grayscale + aspect-fit 160×160 и `1 - MAD/255`; JSON
+  `PageSimilarity.similarity` — percent до 0.1. DOCX `--pages` требует `soffice`
+  (timeout 120 секунд; отсутствующий executable → exit 2). Расхождение page count
+  не фатально и видно в `page_counts`/HTML.
 - Сохранять единственный `static Mutex<Option<Pdfium>>` в `ingest.rs`; не вызывать
   PDFium bind на каждый запрос. Сохранять `#![forbid(unsafe_code)]`.
 - Не добавлять `target/`, большие тестовые данные или результаты конвертации в
@@ -63,6 +73,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run --locked -p docforge-cli -- --help
 cargo run --locked -p docforge-cli -- digitize scan.pdf --to pdf --lang ru,en
+cargo run --locked -p docforge-cli -- compare old.pdf new.pdf --json --pages
 ```
 
 В этой sandbox-копии нет `cargo`, `rustc` и `rustfmt`, поэтому локальные Rust-команды
