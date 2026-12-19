@@ -34,7 +34,33 @@ jobs:
             tesseract-ocr-eng \
             tesseract-ocr-rus \
             fonts-dejavu-core
-      - run: cargo fmt --all --check
+      - name: Check formatting
+        shell: bash
+        run: |
+          status=0
+          cargo fmt --all -- --check > fmt.log 2>&1 || status=$?
+          cat fmt.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo '### Rustfmt diagnostics'
+              echo '```text'
+              cat fmt.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            diagnostics=$(python - <<'PY'
+          from pathlib import Path
+          text = Path("fmt.log").read_text(errors="replace")
+          chunk_size = 2500
+          for index, start in enumerate(range(0, len(text), chunk_size), 1):
+              chunk = text[start:start + chunk_size]
+              escaped = chunk.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Rustfmt diagnostics {index}::{escaped}")
+          PY
+          )
+            printf '%s\n' "$diagnostics"
+          fi
+          rm -f fmt.log
+          exit "$status"
       - name: Run clippy
         shell: bash
         run: |
