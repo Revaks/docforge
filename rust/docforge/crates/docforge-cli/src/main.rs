@@ -1115,7 +1115,10 @@ mod tests {
             program.as_os_str(),
         );
         assert!(result.is_err(), "missing LibreOffice should be reported");
-        assert_eq!(external_tool_error_exit_code(&ExternalToolError::NotFound), 2);
+        assert_eq!(
+            external_tool_error_exit_code(&ExternalToolError::NotFound),
+            2
+        );
     }
 
     #[test]
