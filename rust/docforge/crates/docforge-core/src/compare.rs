@@ -867,9 +867,11 @@ mod tests {
 
     #[test]
     fn page_pairing_is_by_index_and_reports_unmatched_pages() {
-        let white = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 30, Luma([255])));
+        let white_before = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 30, Luma([255])));
+        let white_after = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 30, Luma([255])));
         let black = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 30, Luma([0])));
-        let comparison = compare_page_images(&[white.clone()], &[white, black]).unwrap();
+        let comparison =
+            compare_page_images(std::slice::from_ref(&white_before), &[white_after, black]).unwrap();
         assert_eq!(comparison.page_counts, PageCounts { a: 1, b: 2 });
         assert_eq!(comparison.pages.len(), 1);
         assert_eq!(comparison.pages[0].page, 1);

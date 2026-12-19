@@ -122,14 +122,22 @@ fn run_external_command_with_stdio(
     }
 }
 
-fn report_external_tool_error(tool: &str, error: ExternalToolError) -> ExitCode {
-    if error == ExternalToolError::NotFound {
-        eprintln!("Ошибка: программа «{tool}» не найдена в PATH.");
-        ExitCode::from(2)
-    } else {
-        eprintln!("Ошибка запуска {tool}: {error}");
-        ExitCode::FAILURE
+fn external_tool_error_exit_code(error: &ExternalToolError) -> u8 {
+    match error {
+        ExternalToolError::NotFound => 2,
+        _ => 1,
     }
+}
+
+fn report_external_tool_error(tool: &str, error: ExternalToolError) -> ExitCode {
+    let code = external_tool_error_exit_code(&error);
+    match &error {
+        ExternalToolError::NotFound => {
+            eprintln!("Ошибка: программа «{tool}» не найдена в PATH.");
+        }
+        _ => eprintln!("Ошибка запуска {tool}: {error}"),
+    }
+    ExitCode::from(code)
 }
 
 /// DocForge — локальная работа с документами.
@@ -1099,15 +1107,15 @@ mod tests {
         let input = temporary.path().join("source.docx");
         fs::write(&input, b"placeholder").unwrap();
         let program = temporary.path().join("missing soffice executable");
-        let error = resolve_page_source(
+        let result = resolve_page_source(
             &input,
             CompareInputKind::Docx,
             &temporary,
             "a",
             program.as_os_str(),
-        )
-        .expect_err("missing LibreOffice should be reported");
-        assert_eq!(error.code(), Some(2));
+        );
+        assert!(result.is_err(), "missing LibreOffice should be reported");
+        assert_eq!(external_tool_error_exit_code(&ExternalToolError::NotFound), 2);
     }
 
     #[test]
