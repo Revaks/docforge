@@ -3,6 +3,7 @@ use std::process::{Command, Output};
 use docforge_core::{page_count, page_texts, read_docx, TesseractCli};
 
 const CLI: &str = env!("CARGO_BIN_EXE_docforge");
+static PDFIUM_E2E_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const PYTHON_VALIDATOR: &str = r#"
 import posixpath
@@ -152,6 +153,7 @@ fn run_cli(args: &[&str]) -> Output {
 
 #[test]
 fn cli_converts_pdf_to_valid_epub_and_docx_and_reads_deflated_docx() {
+    let _guard = PDFIUM_E2E_LOCK.lock().unwrap();
     let temporary = tempfile::tempdir().unwrap();
     let pdf_path = temporary.path().join("smoke.pdf");
     let epub_path = temporary.path().join("smoke.epub");
@@ -258,6 +260,7 @@ fn cli_converts_pdf_to_valid_epub_and_docx_and_reads_deflated_docx() {
 
 #[test]
 fn cli_digitize_creates_searchable_pdf_and_docx_when_tesseract_is_available() {
+    let _guard = PDFIUM_E2E_LOCK.lock().unwrap();
     let required = std::env::var("DOCFORGE_REQUIRE_TESSERACT").is_ok_and(|value| value == "1");
     let languages_installed = Command::new("tesseract")
         .args(["--list-langs"])

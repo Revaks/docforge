@@ -400,7 +400,7 @@ mod tests {
             .unwrap();
 
         let mut document = DocumentSpec::new("Cyrillic OCR", "ru");
-        let mut page = PageSpec::new(0, 72.0, 72.0);
+        let mut page = PageSpec::new(0, 300.0, 100.0);
         page.image = Some(ImageRef::new(
             image_path.to_string_lossy().into_owned(),
             64,
