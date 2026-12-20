@@ -560,7 +560,7 @@ async fn persist_upload(
     let parse_path = upload_path.clone();
     let parse_extension = extension.clone();
     let parse_language = language;
-    let parsed = tokio::task::spawn_blocking(move || {
+    let mut parsed = tokio::task::spawn_blocking(move || {
         parse_uploaded_document(&parse_path, &parse_extension, &parse_language)
     })
     .await
@@ -571,6 +571,7 @@ async fn persist_upload(
         }
         ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error)
     })?;
+    parsed.title = filename_title(&name);
 
     let image_source = matches!(
         extension.as_str(),
@@ -796,6 +797,19 @@ fn file_extension(name: &str) -> Option<String> {
         .extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| extension.to_ascii_lowercase())
+}
+
+pub(crate) fn filename_title(name: &str) -> String {
+    let title = Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default()
+        .trim();
+    if title.is_empty() {
+        "Документ".to_string()
+    } else {
+        title.to_string()
+    }
 }
 
 async fn list_documents(State(state): State<AppState>) -> Json<Value> {

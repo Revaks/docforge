@@ -157,7 +157,11 @@ code 2; сам diff DOCX без `--pages` LibreOffice не требует. `--re
 импортирует поддерживаемый PDF, DOCX или растр в рабочее хранилище и запускает
 редактор конкретного документа. `--port` и `--data-dir` доступны обеим командам;
 каталог также задаётся через `DOCFORGE_DATA_DIR`, язык по умолчанию —
-`DOCFORGE_LANG`.
+`DOCFORGE_LANG`. Для upload через API и импорта `docforge edit` заголовок
+`DocumentSpec` строится по stem исходного имени файла, а не по внутреннему
+`source.<ext>`; поэтому редактор, селекторы, OCR-выходы, экспорты и comparison
+reports получают осмысленные имена. Polling/SSE обновляют только изменившиеся
+фрагменты текущей страницы, не заменяя SPA и не сбрасывая поля/выбранный файл.
 
 API сессии обменивает ссылочный token на HttpOnly/SameSite cookie; остальные
 API-маршруты требуют cookie или локальный auth header. Для cookie-authenticated
@@ -189,7 +193,11 @@ cargo run --locked -p docforge-cli -- digitize scan.pdf --to pdf --lang ru,en
 OCR e2e пропускается локально, если Tesseract или `eng`/`rus` traineddata не
 установлены. Ubuntu CI задаёт `DOCFORGE_REQUIRE_TESSERACT=1`, устанавливает
 обе модели и требует прохода синтетического PDF → render → OCR → searchable PDF
-→ PDFium text extraction и DOCX readback. Windows не устанавливает OCR runtime;
+→ PDFium text extraction и DOCX readback. Защищённый server HTTP e2e при тех же
+условиях создаёт digitize job, скачивает searchable PDF/DOCX и проверяет их
+текст; на Windows он пропускается без Tesseract/eng/font. HTTP acceptance также
+проверяет local-file import для editor, скачивание compare JSON/HTML отчётов и
+имена файлов, сформированные из title. Windows не устанавливает OCR runtime;
 проверка компиляции и оставшиеся тесты выполняются там без этого внешнего
 инструмента. Python stdlib используется для независимой проверки DOCX/EPUB
 ZIP/XML/OPC в CLI e2e.

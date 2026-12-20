@@ -2,7 +2,11 @@
 
 Дата составления: 2026-12-18. Источники: [PROJECT_BRIEF.md](PROJECT_BRIEF.md) (постановка, решения, этапы), [research/explore-build-and-tests.md](research/explore-build-and-tests.md) и [research/explore-frontend-ui.md](research/explore-frontend-ui.md) (исследования референса), исходники в `source/pdf2epub-ai/`.
 
-Этот файл — план, а не код. Кода в проекте пока нет; папка `docforge/` не создана. Цель — зафиксировать, как именно мы построим приложение, чтобы кодинг стартовал с чеклиста, а не с открытой попытки.
+Этот файл — исходный план и критерии этапов; реализация уже находится в `rust/docforge/`.
+Этапы 1–5 реализованы и Stage 5 смержен в `main` (PR #7, `b71c425`). Сейчас
+выполняется Stage 6 по issue #8: исправление title из имени файла и безопасное
+обновление встроенной SPA при polling/SSE. Актуальное состояние поддерживается в
+`docs/RUST_STATUS.md` и `docs/NEXT_STEPS.md`.
 
 ---
 
@@ -28,22 +32,14 @@ Standalone-приложение «DocForge» (рабочее название), 
 
 ## 2. Где живёт код
 
-Решение заказчика (2026-12-18): код внутри `docforge-materials/`.
+Текущая структура репозитория:
 
 ```
-docforge-materials/
-├── PROJECT_BRIEF.md          # постановка (уже есть)
-├── IMPLEMENTATION_PLAN.md    # этот файл
-├── README.md                 # индекс (обновлён вместе с этим планом)
-├── research/                 # отчёты исследования (уже есть)
-├── source/pdf2epub-ai/       # исходники референса (уже есть)
-└── docforge/                 # ← новый Cargo workspace (будет создан в этапе 1)
-    ├── Cargo.toml
-    ├── crates/
-    │   ├── docforge-core/    # модель, извлечение, конвертеры, OCR, diff, рендер
-    │   ├── docforge-cli/     # CLI (clap)
-    │   └── docforge-server/  # локальный HTTP-сервер (axum) + встроенная SPA
-    │       └── web/          # build-free HTML/CSS/JS assets, embedded через include_str!
+repository-root/
+├── rust/docforge/            # Cargo workspace: core, CLI, локальный server и SPA
+├── .github/workflows/        # fmt, strict Clippy, tests и CLI help на Ubuntu/Windows
+├── docs/                     # статус и следующие шаги
+└── materials/                # этот план, brief, исследования и исходный reference
 ```
 
 ---
@@ -266,14 +262,17 @@ GitHub Actions:
 - SPA: Convert / Digitize / Compare / Editor / Jobs/Settings (hash-роутинг, token → HttpOnly cookie, polling + SSE).
 - Editor: правка текста блоков, автосохранение, экспорт DOCX/EPUB/PDF и JSON snapshot-ревизии до каждой правки.
 - CLI `docforge ui` и `docforge edit <file>`; локальное хранилище на диске, bind только `127.0.0.1`, без Node/npm build.
-- **Статус реализации**: код API/jobs/UI/CLI и HTTP acceptance tests внесён в Stage 5 ветку. Synthetic HTTP test проходит сценарий PDF → upload → DOCX job/download → editor patch/revision → DOCX export/download. CI run [50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153) подтвердил `cargo fmt --all --check`, strict Clippy, полный `cargo test --workspace --locked` и CLI help на Ubuntu/Windows; на Ubuntu также прошёл обязательный OCR e2e. PR #7 открыт; ручная браузерная приёмка остаётся отдельным шагом.
-- **Приёмка**: полный сценарий в браузере: загрузить PDF → конвертировать → посмотреть job → открыть editor → изменить абзац → экспортировать DOCX.
+- **Статус реализации**: API/jobs/UI/CLI и HTTP acceptance tests смержены в PR #7 (`b71c425`). CI run [50613791554](https://github.com/Revaks/docforge/actions/runs/50613791554) подтвердил fmt, strict Clippy, полный workspace tests и CLI help на Ubuntu/Windows; на Ubuntu прошёл обязательный OCR e2e. Пользователь сообщил, что ручной браузерный сценарий Stage 5 (upload, conversion, editor, compare, OCR, settings, SSE и downloads) завершён успешно; выявленные title/перерисовка дефекты переданы в Stage 6 issue #8.
+- **Приёмка**: Stage 5 browser acceptance выполнена пользователем; interoperability на реальных документах в Word/LibreOffice остаётся отдельной ручной задачей.
 
-### Этап 6 — Тесты/CI/качество (≈ 1 неделя)
-- e2e smoke (gen PDF → convert → epubcheck/docx open).
-- CI: fmt/strict Clippy/workspace tests на Ubuntu + Windows; обязательного Node/npm web build нет.
-- `README` проекта + гайд по установке/сборке.
-- **Приёмка**: CI зелёный на обоих ОС; `docforge --help` + `docforge convert --help` документирован.
+### Этап 6 — Исправления браузерной приёмки и стабилизация
+- Для серверного upload и `docforge edit <file>` задавать `DocumentSpec.title` из stem исходного имени; проверить PDF, DOCX и raster, корректные имена editor/export/compare/OCR и сохранение source metadata.
+- Убрать полное SPA rerender при polling/SSE; менять только динамические области и сохранять file input, выбранные значения, поля/checkbox и open forms.
+- Добавить guarded HTTP digitize acceptance: upload → job → download searchable PDF/DOCX; проверить извлечённый OCR-текст и правильные имена. Проверить `docforge edit`-import/server path.
+- Существующий compare HTTP acceptance уже проверяет создание/завершение job, diff, page similarity и два отчёта; дополнить проверкой имён/скачивания JSON+HTML.
+- CI: fmt, strict Clippy, workspace tests и CLI help на Ubuntu/Windows; обязательный Linux OCR e2e; Node/npm web build не добавлять.
+- Обновить README/status/next-step документы; проверить, что `data/`, `docforge-data/`, `target/` и временные файлы не попадают в Git, а `Cargo.lock` актуален.
+- **Приёмка**: зелёный CI на Ubuntu и Windows и ручной regression «выбрать файл → ждать polling/SSE → Upload»; отдельно остаётся ручная interoperability-проверка реальных PDF/DOCX/сканов в Word/LibreOffice.
 
 ## 10. Риски и открытые вопросы
 
@@ -305,17 +304,22 @@ GitHub Actions:
 
 ## 12. Обновление README
 
-`README.md` (индекс архива) обновлён вместе с этим планом: в таблице «Что внутри» добавлены `IMPLEMENTATION_PLAN.md` и строка про `docforge/` (код, будет создан в этапе 1). Дальнейшие изменения README — только когда появится реальный код.
+Корневой `README.md`, `rust/docforge/README.md`, `docs/RUST_STATUS.md` и
+`docs/NEXT_STEPS.md` поддерживаются вместе с фактической реализацией. В Stage 6
+они отражают завершённую Stage 5 браузерную приёмку, исправления issue #8, статус
+CI и оставшуюся проверку реальных документов.
 
 ## 13. Итог
 
 План фиксирует:
-- Workspace layout внутри `docforge-materials/` (3 крейта + SPA).
+- Workspace layout в `rust/docforge/` (3 крейта + встроенная build-free SPA).
 - Единую модель `DocumentSpec` как основу для всех четырёх функций.
 - CLI (`convert`/`digitize`/`compare`/`edit`/`ui`/`epub-check`) и веб-интерфейс (hash-роутинг, токен, задачи, editor).
 - Конвейеры: PDF→DOCX/EPUB, DOCX→PDF, сканы→searchable PDF/DOCX, diff.
 - 6 этапов с приёмкой и чеклистом тестов/CI.
 - Риски и открытые вопросы (решаются в этапе 1–2).
 
-Следующий шаг: **этап 1** — каркас workspace + `docforge-core` (модель + roundtrip-тесты) + `pdfium-render` ingest + CI-заглушка.
+Следующий шаг: завершить Stage 6 issue #8, проверить зелёный CI на Ubuntu/Windows
+и открыть PR; затем выполнить точечный browser regression и interoperability-проверку
+реальных PDF/DOCX/сканов в Word/LibreOffice.
 
