@@ -25,8 +25,9 @@
   title `source` вместо stem исходного имени и полную перерисовку SPA при
   polling/SSE. Добавлены точечные обновления UI, сохранение title для upload,
   `docforge edit` и OCR, HTTP-проверки searchable PDF/DOCX downloads и edit import;
-  действующее HTTP compare-покрытие дополнено проверкой имён и скачивания JSON/HTML.
-  Stage 6 CI и новая PR-проверка находятся в процессе.
+  действующее HTTP compare-покрытие дополнено проверкой различающихся title-based
+  имён и скачивания JSON/HTML. PR #9 открыт; [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804)
+  прошёл на Ubuntu и Windows, включая обязательный Linux OCR e2e.
 
 ## Этап 3 — OCR / `digitize`
 
@@ -167,16 +168,18 @@
 2. Выполнить ручную interoperability-приёмку реальных PDF/DOCX/сканов в Word и
    LibreOffice, проверить layout/выводы OCR и страницы compare. Synthetic HTTP/OCR
    tests подтверждают pipeline, но не качество на реальных документах.
-3. Открыть/проверить Stage 6 PR после зелёного cross-platform CI; Rust-команды в
-   этом sandbox не запускаются из-за отсутствующего toolchain.
+3. Stage 6 PR #9 открыт с зелёным cross-platform CI; после browser regression и
+   real-document acceptance провести обычный review/merge. Rust-команды в этом
+   sandbox не запускаются из-за отсутствующего toolchain.
 
 ## Локальные проверки
 
 В текущем sandbox отсутствуют `cargo`, `rustc` и `rustfmt`, поэтому Rust-команды
 локально не запускались. Stage 5 проверки прошли на Ubuntu и Windows в [CI run
 50613791554](https://github.com/Revaks/docforge/actions/runs/50613791554); Stage 6
-CI проверяет новые изменения. Run 50468629782 остаётся историческим подтверждением
-Stage 3, а run 50474490357 — Stage 4.
+прошёл fmt, strict Clippy, workspace tests, CLI help и обязательный Linux OCR e2e
+в [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804).
+Run 50468629782 остаётся историческим подтверждением Stage 3, а run 50474490357 — Stage 4.
 
 ```sh
 cd rust/docforge

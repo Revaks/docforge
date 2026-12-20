@@ -30,8 +30,9 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   только изменившиеся области страницы, не удаляя file input и значения форм;
   HTTP tests проверяют guarded digitize downloads и успешный editor import.
   Compare HTTP уже проверял job/diff/page similarity и наличие двух reports; теперь
-  дополнительно проверяются их имена и скачивание. Stage 6 CI/PR status следует
-  сверить в GitHub перед merge.
+  дополнительно проверяются различающиеся title-based имена и скачивание JSON/HTML.
+  Stage 6 PR #9 открыт; [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804)
+  прошёл на Ubuntu/Windows, включая обязательный Linux OCR e2e.
 
 ## Ближайшие действия
 
@@ -94,5 +95,6 @@ cargo run --locked -p docforge-cli -- compare old.pdf new.pdf --json --pages
 В этой sandbox-копии нет `cargo`, `rustc` и `rustfmt`, поэтому локальные Rust-команды
 невозможны. Stage 5 прошёл fmt, strict Clippy, полный workspace suite и CLI help на
 Ubuntu/Windows в [CI run 50613791554](https://github.com/Revaks/docforge/actions/runs/50613791554);
-Ubuntu job выполнил обязательный OCR e2e. Stage 6 CI следует проверить в связанном
-PR. Весь код и CI остаются в `rust/docforge` и `.github/workflows/docforge.yml`.
+Ubuntu job выполнил обязательный OCR e2e. Stage 6 PR #9 прошёл те же проверки в
+[CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804).
+Весь код и CI остаются в `rust/docforge` и `.github/workflows/docforge.yml`.

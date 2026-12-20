@@ -269,10 +269,10 @@ GitHub Actions:
 - Для серверного upload и `docforge edit <file>` задавать `DocumentSpec.title` из stem исходного имени; проверить PDF, DOCX и raster, корректные имена editor/export/compare/OCR и сохранение source metadata.
 - Убрать полное SPA rerender при polling/SSE; менять только динамические области и сохранять file input, выбранные значения, поля/checkbox и open forms.
 - Добавить guarded HTTP digitize acceptance: upload → job → download searchable PDF/DOCX; проверить извлечённый OCR-текст и правильные имена. Проверить `docforge edit`-import/server path.
-- Существующий compare HTTP acceptance уже проверяет создание/завершение job, diff, page similarity и два отчёта; дополнить проверкой имён/скачивания JSON+HTML.
-- CI: fmt, strict Clippy, workspace tests и CLI help на Ubuntu/Windows; обязательный Linux OCR e2e; Node/npm web build не добавлять.
-- Обновить README/status/next-step документы; проверить, что `data/`, `docforge-data/`, `target/` и временные файлы не попадают в Git, а `Cargo.lock` актуален.
-- **Приёмка**: зелёный CI на Ubuntu и Windows и ручной regression «выбрать файл → ждать polling/SSE → Upload»; отдельно остаётся ручная interoperability-проверка реальных PDF/DOCX/сканов в Word/LibreOffice.
+- Compare HTTP acceptance уже проверяет создание/завершение job, diff, page similarity и два отчёта; Stage 6 добавил title-based имена для разных документов и проверку скачивания JSON+HTML.
+- CI: fmt, strict Clippy, workspace tests и CLI help на Ubuntu/Windows; обязательный Linux OCR e2e; Node/npm web build не добавлять. Stage 6 PR #9 открыт; проверки прошли в [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804).
+- README/status/next-step документы обновлены; проверено, что `data/`, `docforge-data/`, `target/` и временные файлы игнорируются, а `Cargo.lock` не изменён.
+- **Приёмка**: CI на Ubuntu и Windows зелёный; остаётся ручной regression «выбрать файл → ждать polling/SSE → Upload» и interoperability-проверка реальных PDF/DOCX/сканов в Word/LibreOffice.
 
 ## 10. Риски и открытые вопросы
 
@@ -319,7 +319,7 @@ CI и оставшуюся проверку реальных документо�
 - 6 этапов с приёмкой и чеклистом тестов/CI.
 - Риски и открытые вопросы (решаются в этапе 1–2).
 
-Следующий шаг: завершить Stage 6 issue #8, проверить зелёный CI на Ubuntu/Windows
-и открыть PR; затем выполнить точечный browser regression и interoperability-проверку
-реальных PDF/DOCX/сканов в Word/LibreOffice.
+Следующий шаг: повторить точечный browser regression для Stage 6 PR #9, а также
+выполнить interoperability-проверку реальных PDF/DOCX/сканов в Word/LibreOffice;
+затем завершить review/merge workflow.
 
