@@ -556,7 +556,9 @@ mod tests {
 
         let persisted = AppState::new(temporary.path()).expect("reload persistent state");
         assert!(persisted.auth_token() == token);
-        assert!(persisted.data_dir().starts_with(temporary.path()));
+        let expected_data_dir = std::fs::canonicalize(temporary.path())
+            .expect("canonicalize temporary data directory");
+        assert_eq!(persisted.data_dir(), expected_data_dir.as_path());
         assert_eq!(persisted.jobs().await.len(), 3);
         assert_eq!(persisted.revisions(&document_id).await.len(), 1);
         assert!(persisted.uploads().await.is_empty());
