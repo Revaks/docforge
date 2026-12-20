@@ -5,7 +5,7 @@ PDF ↔ DOCX / EPUB 3, оцифровка сканов (OCR → searchable PDF/D
 документов и веб-редактор. Всё работает локально: сервер слушает только
 `127.0.0.1`, документы не отправляются в облако.
 
-Текущая версия: **0.1.1** (2026-12-20). История изменений — [CHANGELOG.md](CHANGELOG.md).
+Текущая версия: **0.1.2** (2026-12-20). История изменений — [CHANGELOG.md](CHANGELOG.md).
 
 ## Возможности
 
@@ -25,19 +25,19 @@ PDF ↔ DOCX / EPUB 3, оцифровка сканов (OCR → searchable PDF/D
 
 ### Windows (x64)
 
-Скачайте **`DocForge-0.1.1-x64.msi`** со страницы
+Скачайте **`DocForge-0.1.2-x64.msi`** со страницы
 [Releases](https://github.com/Revaks/docforge/releases) и запустите установщик.
 MSI устанавливает `docforge.exe` в `C:\Program Files\DocForge`, добавляет каталог
 в системный `PATH` и кладёт `README.md`. Можно также использовать портативный
-`docforge-0.1.1-x86_64-pc-windows-msvc.zip`.
+`docforge-0.1.2-x86_64-pc-windows-msvc.zip`.
 
 ### Linux (x86_64)
 
-Скачайте `docforge-0.1.1-x86_64-unknown-linux-gnu.tar.gz` из
+Скачайте `docforge-0.1.2-x86_64-unknown-linux-gnu.tar.gz` из
 [Releases](https://github.com/Revaks/docforge/releases), распакуйте и запустите:
 
 ```sh
-tar -xzf docforge-0.1.1-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf docforge-0.1.2-x86_64-unknown-linux-gnu.tar.gz
 ./docforge --help
 ```
 

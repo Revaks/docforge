@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "docforge-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "docforge-core",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "docforge-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "docforge-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "docforge-core",

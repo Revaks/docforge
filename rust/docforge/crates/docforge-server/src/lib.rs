@@ -325,6 +325,24 @@ mod tests {
         assert!(script_text.contains("function syncSettingsPage(changed)"));
         assert!(script_text.contains("language.dataset.dirty !== \"true\""));
         assert!(!script_text.contains("state.page !== \"editor\") render();"));
+        assert!(script_text.contains("ac-workspace"));
+        assert!(script_text.contains("switchLanguage"));
+
+        let i18n_script = send(
+            &app,
+            Request::builder()
+                .uri("/assets/i18n.js")
+                .body(Body::empty())
+                .expect("build i18n request"),
+        )
+        .await;
+        assert_eq!(i18n_script.status(), StatusCode::OK);
+        let i18n_bytes = to_bytes(i18n_script.into_body(), 2 * 1024 * 1024)
+            .await
+            .expect("read embedded i18n script");
+        let i18n_text = String::from_utf8(i18n_bytes.to_vec()).expect("i18n is UTF-8");
+        assert!(i18n_text.contains("DocForgeI18n"));
+        assert!(i18n_text.contains("Локальная студия документов"));
 
         for path in ["/api/missing", "/assets", "/assets/missing.js"] {
             let missing = send(

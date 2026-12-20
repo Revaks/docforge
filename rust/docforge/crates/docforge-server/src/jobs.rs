@@ -1,13 +1,14 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use docforge_core::{
-    compare_documents, compare_page_images, digitize_path, load_raster_page, page_count,
-    render_page, write_docx, write_epub, write_searchable_pdf, ComparisonReport, PageComparison,
-    TesseractCli, COMPARE_PAGE_RENDER_WIDTH,
+    compare_documents, compare_page_images, digitize_path_with_progress, load_raster_page,
+    page_count, render_page, write_docx, write_epub, write_searchable_pdf, ComparisonReport,
+    PageComparison, TesseractCli, COMPARE_PAGE_RENDER_WIDTH,
 };
 use image::DynamicImage;
 use serde_json::{json, Value};
@@ -247,21 +248,64 @@ async fn run_digitize(
         .job_dir(&job_id)
         .map_err(|error| error.to_string())?
         .join("work");
-    update_stage(&state, &job_id, "running", "OCR", 35).await?;
+    update_stage(&state, &job_id, "running", "OCR", 25).await?;
+    let cancel_flag = state
+        .job_cancel_flag(&job_id)
+        .await
+        .ok_or_else(|| "job cancellation state is unavailable".to_string())?;
 
     let source_for_worker = source.clone();
     let assets_for_worker = assets_work.clone();
     let language_for_worker = language.clone();
     let title_for_worker = filename_title(&upload.name);
-    let (spec, pdf_bytes, docx_bytes) = task::spawn_blocking(move || {
+    let cancel_for_worker = cancel_flag.clone();
+    let cancel_for_engine = cancel_flag.clone();
+    let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize)>();
+    let progress_state = state.clone();
+    let progress_job_id = job_id.clone();
+    let progress_cancel = cancel_flag.clone();
+    let progress_updater = tokio::spawn(async move {
+        while let Some((done, total)) = progress_rx.recv().await {
+            if progress_cancel.load(Ordering::Acquire) {
+                continue;
+            }
+            let state = progress_state.clone();
+            let job_id = progress_job_id.clone();
+            let _ = state
+                .update_job(&job_id, |job| {
+                    if matches!(job.status.as_str(), "done" | "failed") || job.stage == "cancelling"
+                    {
+                        return;
+                    }
+                    job.status = "running".to_string();
+                    job.stage = "OCR".to_string();
+                    job.done = Some(done as u64);
+                    job.total = Some(total as u64);
+                    let fraction = if total == 0 {
+                        1.0
+                    } else {
+                        done as f32 / total as f32
+                    };
+                    job.progress = (25.0 + fraction * 50.0).round().clamp(25.0, 75.0) as u8;
+                })
+                .await;
+        }
+    });
+
+    let worker_result = task::spawn_blocking(move || {
         fs::create_dir_all(&assets_for_worker).map_err(|error| error.to_string())?;
         let asset_anchor = assets_for_worker.join("digitized.pdf");
-        let mut spec = digitize_path(
+        let engine = TesseractCli::new().with_cancel(cancel_for_engine);
+        let mut spec = digitize_path_with_progress(
             &source_for_worker,
             &asset_anchor,
             &language_for_worker,
             dpi,
-            &TesseractCli::new(),
+            &engine,
+            move |done, total| {
+                let _ = progress_tx.send((done, total));
+            },
+            move || cancel_for_worker.load(Ordering::Acquire),
         )
         .map_err(|error| error.to_string())?;
         spec.title = title_for_worker;
@@ -269,15 +313,17 @@ async fn run_digitize(
         let docx = write_docx(&spec).map_err(|error| error.to_string())?;
         Ok::<_, String>((spec, pdf, docx))
     })
-    .await
-    .map_err(|error| format!("OCR worker failed: {error}"))??;
+    .await;
+    let _ = progress_updater.await;
+    let (spec, pdf_bytes, docx_bytes) =
+        worker_result.map_err(|error| format!("OCR worker failed: {error}"))??;
 
     update_stage(
         &state,
         &job_id,
         "running",
         "saving searchable PDF and DOCX",
-        75,
+        80,
     )
     .await?;
     let base = slug(&spec.title);

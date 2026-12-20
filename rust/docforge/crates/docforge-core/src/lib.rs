@@ -14,7 +14,7 @@ pub use compare::{
     paragraph_similarity, render_html_report, CompareError, ComparisonReport, DiffEntry, DiffOp,
     DiffResult, DiffSummary, PageComparison, PageCounts, PageSimilarity, COMPARE_PAGE_RENDER_WIDTH,
 };
-pub use digitize::{digitize_path, DigitizeError, DEFAULT_DPI};
+pub use digitize::{digitize_path, digitize_path_with_progress, DigitizeError, DEFAULT_DPI};
 pub use docx::{read_docx, write_docx, DocxError};
 pub use epub::{write_epub, EpubError};
 pub use extract::{document_from_page_texts, extract_pdf};

@@ -2,13 +2,16 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
 
 use image::{DynamicImage, ImageFormat};
 use thiserror::Error;
 
 use crate::ingest::{page_texts, render_page, IngestError};
 use crate::model::{Block, BlockKind, DocumentSpec, ImageRef, Meta, PageSpec};
-use crate::ocr::{map_tesseract_languages, OcrEngine, OcrError};
+use crate::ocr::{map_tesseract_languages, OcrEngine, OcrError, OcrParagraph};
 
 pub const DEFAULT_DPI: u16 = 200;
 const MAX_DPI: u16 = 1200;
@@ -35,6 +38,8 @@ pub enum DigitizeError {
     Ingest(#[from] IngestError),
     #[error(transparent)]
     Ocr(#[from] OcrError),
+    #[error("OCR was cancelled")]
+    Cancelled,
 }
 
 /// Rasterize an input file or a directory of images, run OCR and return a document.
@@ -50,6 +55,29 @@ pub fn digitize_path(
     dpi: u16,
     engine: &dyn OcrEngine,
 ) -> Result<DocumentSpec, DigitizeError> {
+    digitize_path_with_progress(input, output, language, dpi, engine, |_, _| {}, || false)
+}
+
+/// Digitize an input with a page-progress callback and cooperative cancellation.
+///
+/// `on_progress(done, total)` is called after each OCR page (and once with `0`
+/// before OCR starts). `cancelled` is polled between pages and passed to the
+/// engine for cooperative cancellation of an active OCR process. PDF pages are
+/// rasterized sequentially (PDFium is process-global), then OCR runs with a
+/// small bounded worker pool so multi-page scans finish faster.
+pub fn digitize_path_with_progress<F, C>(
+    input: &Path,
+    output: &Path,
+    language: &str,
+    dpi: u16,
+    engine: &dyn OcrEngine,
+    mut on_progress: F,
+    cancelled: C,
+) -> Result<DocumentSpec, DigitizeError>
+where
+    F: FnMut(usize, usize) + Send,
+    C: Fn() -> bool + Sync,
+{
     if !(1..=MAX_DPI).contains(&dpi) {
         return Err(DigitizeError::InvalidDpi(dpi));
     }
@@ -97,9 +125,13 @@ pub fn digitize_path(
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "Digitized document".into());
-    let mut document = DocumentSpec::new(title, language);
 
+    on_progress(0, page_count);
+    let mut rendered = Vec::with_capacity(page_count);
     for (index, source) in pages.into_iter().enumerate() {
+        if cancelled() {
+            return Err(DigitizeError::Cancelled);
+        }
         let image = match source {
             InputPage::Raster(path) => {
                 image::open(&path).map_err(|source| DigitizeError::Image { path, source })?
@@ -135,38 +167,174 @@ pub fn digitize_path(
                 path: raster_path.clone(),
                 source,
             })?;
-        let paragraphs = engine.recognize(&raster_path, image_width, image_height, language)?;
-
-        let scale = 72.0 / f32::from(dpi);
-        let mut page = PageSpec::new(
+        rendered.push(RenderedPage {
             index,
-            image_width as f32 * scale,
-            image_height as f32 * scale,
-        );
-        page.image = Some(ImageRef::new(
-            raster_path.to_string_lossy().into_owned(),
             image_width,
             image_height,
+            raster_path,
+        });
+    }
+
+    let recognized =
+        recognize_rendered_pages(&rendered, language, engine, on_progress, &cancelled)?;
+    let mut document = DocumentSpec::new(title, language);
+    let scale = 72.0 / f32::from(dpi);
+    for (page, paragraphs) in rendered.into_iter().zip(recognized) {
+        let mut spec_page = PageSpec::new(
+            page.index,
+            page.image_width as f32 * scale,
+            page.image_height as f32 * scale,
+        );
+        spec_page.image = Some(ImageRef::new(
+            page.raster_path.to_string_lossy().into_owned(),
+            page.image_width,
+            page.image_height,
         ));
         for (ordinal, paragraph) in paragraphs.into_iter().enumerate() {
             let text = paragraph.text.trim();
             if text.is_empty() {
                 continue;
             }
-            page.blocks.push(Block::new(
-                index,
+            spec_page.blocks.push(Block::new(
+                page.index,
                 ordinal,
                 BlockKind::Paragraph,
                 text,
                 paragraph.bbox,
             ));
         }
-        document.pages.push(page);
+        document.pages.push(spec_page);
     }
 
     document.meta = Meta::new(input.to_string_lossy().into_owned(), page_count);
     assets.keep();
     Ok(document)
+}
+
+struct RenderedPage {
+    index: usize,
+    image_width: u32,
+    image_height: u32,
+    raster_path: PathBuf,
+}
+
+fn map_ocr_error(error: OcrError) -> DigitizeError {
+    match error {
+        OcrError::Cancelled => DigitizeError::Cancelled,
+        other => DigitizeError::Ocr(other),
+    }
+}
+
+fn recognize_rendered_pages<F, C>(
+    rendered: &[RenderedPage],
+    language: &str,
+    engine: &dyn OcrEngine,
+    mut on_progress: F,
+    cancelled: &C,
+) -> Result<Vec<Vec<OcrParagraph>>, DigitizeError>
+where
+    F: FnMut(usize, usize) + Send,
+    C: Fn() -> bool + Sync,
+{
+    let total = rendered.len();
+    let workers = if total < 3 {
+        1
+    } else {
+        thread::available_parallelism()
+            .map(|value| value.get())
+            .unwrap_or(1)
+            .clamp(1, 6)
+            .min(total)
+    };
+    if workers <= 1 {
+        let mut recognized = Vec::with_capacity(total);
+        for (index, page) in rendered.iter().enumerate() {
+            if cancelled() {
+                return Err(DigitizeError::Cancelled);
+            }
+            let paragraphs = engine
+                .recognize(
+                    &page.raster_path,
+                    page.image_width,
+                    page.image_height,
+                    language,
+                )
+                .map_err(map_ocr_error)?;
+            recognized.push(paragraphs);
+            on_progress(index + 1, total);
+        }
+        return Ok(recognized);
+    }
+
+    let progress = Mutex::new(on_progress);
+    let results = (0..total)
+        .map(|_| Mutex::new(None))
+        .collect::<Vec<Mutex<Option<Result<Vec<OcrParagraph>, DigitizeError>>>>>();
+    let next = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if stop.load(Ordering::Acquire) || cancelled() {
+                    stop.store(true, Ordering::Release);
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::AcqRel);
+                if index >= total {
+                    break;
+                }
+                let page = &rendered[index];
+                let result = engine
+                    .recognize(
+                        &page.raster_path,
+                        page.image_width,
+                        page.image_height,
+                        language,
+                    )
+                    .map_err(map_ocr_error);
+                let failed = result.is_err();
+                if let Ok(mut slot) = results[index].lock() {
+                    *slot = Some(result);
+                }
+                if failed {
+                    stop.store(true, Ordering::Release);
+                }
+                let done = completed.fetch_add(1, Ordering::AcqRel) + 1;
+                if let Ok(mut callback) = progress.lock() {
+                    (*callback)(done, total);
+                }
+            });
+        }
+    });
+
+    let mut recognized = Vec::with_capacity(total);
+    let mut first_error: Option<DigitizeError> = None;
+    for slot in results {
+        match slot.into_inner().unwrap_or(None) {
+            Some(Ok(paragraphs)) => recognized.push(paragraphs),
+            Some(Err(error)) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+            None => {
+                if first_error.is_none() {
+                    first_error = Some(if cancelled() {
+                        DigitizeError::Cancelled
+                    } else {
+                        DigitizeError::InvalidInput(
+                            "OCR worker stopped before processing all pages".into(),
+                        )
+                    });
+                }
+            }
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(recognized)
 }
 
 #[derive(Debug)]
@@ -507,6 +675,42 @@ mod tests {
         assert!(assets.path().ends_with("scan.assets-1"));
         drop(assets);
         assert_eq!(fs::read(sentinel).unwrap(), b"do not replace");
+    }
+
+    #[test]
+    fn reports_progress_and_honours_cancellation() {
+        let temporary = tempfile::tempdir().unwrap();
+        let input = temporary.path().join("pages");
+        fs::create_dir(&input).unwrap();
+        write_test_png(&input.join("01.png"), 2, 2, [255, 255, 255]);
+        write_test_png(&input.join("02.png"), 3, 2, [0, 0, 0]);
+        let output = temporary.path().join("result.pdf");
+        let engine = FakeOcr::default();
+        let mut progress = Vec::new();
+
+        let document = digitize_path_with_progress(
+            &input,
+            &output,
+            "en",
+            200,
+            &engine,
+            |done, total| progress.push((done, total)),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(document.pages.len(), 2);
+        assert_eq!(progress, vec![(0, 2), (1, 2), (2, 2)]);
+
+        let cancelled = digitize_path_with_progress(
+            &input,
+            &temporary.path().join("cancelled.pdf"),
+            "en",
+            200,
+            &engine,
+            |_, _| {},
+            || true,
+        );
+        assert!(matches!(cancelled, Err(DigitizeError::Cancelled)));
     }
 
     #[test]

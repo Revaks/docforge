@@ -14,6 +14,9 @@
     system: null,
     currentDocument: null,
     loadingDocument: null,
+    editorPage: 0,
+    editorZoom: 100,
+    editorPanelOpen: false,
     revisions: [],
     draft: new Map(),
     dirty: false,
@@ -371,7 +374,7 @@
         </aside>
         <div class="main-column">
           <header class="topbar"><div class="topbar-left"><button class="mobile-menu" id="mobile-menu" aria-label="${esc(t("shell.toggle_nav"))}">☰</button><span class="topbar-title">${esc(pageInfo.title)}</span><span class="breadcrumb-sep">/</span><span class="topbar-context">${esc(pageInfo.eyebrow)}</span></div><div class="topbar-right">${languageSwitch()}<span class="local-badge"><span class="online-dot"></span>${esc(t("shell.local_only"))}</span><span class="avatar" title="${esc(t("shell.avatar_title"))}">DF</span></div></header>
-          <main class="page-wrap" id="page-content">${content}</main>
+          <main class="page-wrap${state.page === "editor" ? " page-wrap-editor" : ""}" id="page-content">${content}</main>
         </div>
       </div><div class="toast-stack" id="toast-stack" aria-live="polite"></div>`;
     document.getElementById("mobile-menu")?.addEventListener("click", () => {
@@ -645,6 +648,19 @@
       <section class="card"><div class="card-header"><div><h2 class="card-title">${esc(t("settings.tools"))}</h2><p class="card-subtitle">${esc(t("settings.tools_sub"))}</p></div></div><div class="card-body"><div class="tool-list" id="settings-tool-list">${renderToolItem("Tesseract OCR", tools.tesseract)}${renderToolItem("LibreOffice", tools.soffice)}${renderToolItem("EPUBCheck", tools.epubcheck)}${renderToolItem(t("settings.tool.java"), tools.java)}</div><div id="settings-font-status">${renderFontStatus(tools.cyrillicFont)}</div></div></section></div>`;
   }
 
+  function setEditorPage(index) {
+    const pages = state.currentDocument?.spec?.pages || [];
+    if (!pages.length) return;
+    state.editorPage = Math.max(0, Math.min(pages.length - 1, Math.round(Number(index) || 0)));
+    render();
+  }
+
+  function setEditorZoom(zoom) {
+    const value = Number.isFinite(Number(zoom)) ? Number(zoom) : 100;
+    state.editorZoom = Math.max(50, Math.min(250, Math.round(value)));
+    render();
+  }
+
   function renderEditorLoading() {
     if (state.loadingDocument) {
       return `${pageHeader(t("editor.loading_title"), t("editor.loading_copy"))}<section class="card"><div class="card-body"><div class="empty-state" role="status"><span class="empty-icon">◌</span><strong>${esc(t("editor.loading_heading"))}</strong><span>${esc(t("editor.loading_desc"))}</span></div></div></section>`;
@@ -656,31 +672,108 @@
     return state.draft.has(block.id) ? state.draft.get(block.id) : block.text;
   }
 
+  function editorPageIndex(document) {
+    const pages = document?.spec?.pages || [];
+    if (!pages.length) return 0;
+    return Math.max(0, Math.min(pages.length - 1, Number(state.editorPage || 0)));
+  }
+
+  function readBlockText(element) {
+    if (!element) return "";
+    if (element.tagName === "TEXTAREA") return element.value;
+    return String(element.innerText ?? element.textContent ?? "").replace(/\u00a0/g, " ");
+  }
+
+  function blockFontSize(kind, zoom) {
+    const base = 10.5 * (96 / 72) * (zoom / 100);
+    if (kind === "title") return base * 1.65;
+    if (kind === "heading") return base * 1.3;
+    if (kind === "caption" || kind === "footnote") return Math.max(8, base * 0.82);
+    return base;
+  }
+
+  function setEditorInputsEnabled(enabled) {
+    document.querySelectorAll("#editor-title, [data-block-id]").forEach((input) => {
+      if (input.isContentEditable) input.contentEditable = enabled ? "true" : "false";
+      else input.disabled = !enabled;
+    });
+  }
+
   function renderEditor() {
     const document = state.currentDocument;
     if (!document) return renderEditorLoading();
     const spec = document.spec || {};
-    const pagesHtml = (spec.pages || []).map((page, pageIndex) => {
-      const blocks = page.blocks || [];
-      const blockCountWord = plural("blocks", blocks.length);
-      return `<section class="editor-page"><div class="editor-page-head"><strong>${esc(t("editor.page", { n: Number(page.index ?? pageIndex) + 1 }))}</strong><span>${blocks.length} ${esc(blockCountWord)}</span></div>${blocks.length ? blocks.map((block, index) => `<div class="block-editor"><span class="block-number">${String(index + 1).padStart(2, "0")}</span><div class="block-content"><div class="block-meta"><span class="block-kind">${esc(block.kind || "paragraph")}</span><span class="block-id">${esc(block.id)}</span></div><textarea class="block-text" data-block-id="${esc(block.id)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}">${esc(blockDraft(block))}</textarea></div></div>`).join("") : `<div class="card-body">${emptyState("∅", t("editor.no_blocks_title"), t("editor.no_blocks_desc"))}</div>`}</section>`;
-    }).join("");
+    const pages = spec.pages || [];
+    if (!pages.length) {
+      return `${pageHeader(t("page.editor.title"), t("page.editor.copy"), `<a class="button secondary" href="#convert">${esc(t("common.back_to_library"))}</a>`)}<section class="card"><div class="card-body">${emptyState("▤", t("editor.no_pages_title"), t("editor.no_pages_desc"))}</div></section>`;
+    }
+    const pageIndex = editorPageIndex(document);
+    const page = pages[pageIndex];
+    const zoom = Math.max(50, Math.min(250, Number(state.editorZoom || 100)));
+    const scale = (96 / 72) * (zoom / 100);
+    const pageWidthPx = Math.max(220, Number(page.width_pt ?? page.widthPt ?? 595) * scale);
+    const pageHeightPx = Math.max(220, Number(page.height_pt ?? page.heightPt ?? 842) * scale);
+    const blocks = page.blocks || [];
     const revisions = state.revisions;
     const dirtyClass = state.dirty ? " dirty" : " saved";
     const saveLabel = state.saving ? t("editor.saving") : state.dirty ? t("editor.unsaved") : t("editor.saved");
-    const metaText = t("editor.meta", {
-      pages: document.pageCount,
-      pages_word: plural("pages", document.pageCount),
-      blocks: document.blockCount,
-      blocks_word: plural("blocks", document.blockCount),
-    });
+    const blocksHtml = blocks.map((block, index) => {
+      const box = block.bbox || {};
+      const x0 = Math.max(0, Math.min(1, Number(box.x0 ?? 0)));
+      const y0 = Math.max(0, Math.min(1, Number(box.y0 ?? 0)));
+      const x1 = Math.max(x0, Math.min(1, Number(box.x1 ?? 1)));
+      const y1 = Math.max(y0, Math.min(1, Number(box.y1 ?? 1)));
+      const left = x0 * pageWidthPx;
+      const top = y0 * pageHeightPx;
+      const minWidth = Math.max(30, (x1 - x0) * pageWidthPx);
+      const minHeight = Math.max(16, (y1 - y0) * pageHeightPx);
+      const fontSize = blockFontSize(block.kind, zoom);
+      return `<div class="ac-block ac-kind-${esc(block.kind || "paragraph")}" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" data-block-id="${esc(block.id)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id)}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;min-width:${minWidth.toFixed(1)}px;min-height:${minHeight.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px">${esc(blockDraft(block))}</div>`;
+    }).join("");
+    const emptySheet = blocks.length ? "" : `<div class="ac-empty-sheet">${emptyState("▤", t("editor.no_text_layer"), t("editor.no_text_layer_desc"))}</div>`;
+    const thumbs = pages.map((item, index) => {
+      const preview = (item.blocks || []).slice(0, 3).map((block) => block.text.trim()).filter(Boolean).join(" ").slice(0, 42);
+      return `<button type="button" class="ac-thumb${index === pageIndex ? " active" : ""}" data-editor-page="${index}" title="${esc(t("editor.page", { n: index + 1 }))}"><span class="ac-thumb-sheet"><span class="ac-thumb-number">${index + 1}</span><span class="ac-thumb-preview">${esc(preview || "—")}</span></span><span class="ac-thumb-label">${index + 1}</span></button>`;
+    }).join("");
     const revisionsHtml = revisions.length
       ? revisions.slice().reverse().map((revision) => `<div class="revision-row"><div class="revision-copy"><strong>${esc(revision.note || t("editor.revision_default"))}</strong><span>${esc(humanDate(revision.createdAt))} · ${esc(t("editor.changes_count", { count: revision.editsCount }))}</span></div><button class="button secondary small" data-restore-revision="${esc(revision.id)}">${esc(t("editor.restore"))}</button></div>`).join("")
       : `<p class="help-text">${esc(t("editor.no_revisions"))}</p>`;
-    return `${pageHeader(t("page.editor.title"), t("page.editor.copy"), `<a class="button secondary" href="#convert">${esc(t("common.back_to_library"))}</a>`)}
-      <div class="grid main-side"><div><div class="card" style="margin-bottom:15px"><div class="card-body"><div class="editor-toolbar"><div class="editor-toolbar-left"><span class="pill">${esc(document.kind.toUpperCase())}</span><span class="save-state${dirtyClass}" id="save-state">${esc(saveLabel)}</span></div><div class="editor-toolbar-right"><button class="button secondary small" id="export-docx">${esc(t("editor.export_docx"))}</button><button class="button secondary small" id="export-pdf">${esc(t("editor.export_pdf"))}</button><button class="button small" id="save-document" ${state.saving ? "disabled" : ""}>${esc(t("editor.save"))}</button></div></div><div class="field"><label for="editor-title">${esc(t("editor.document_title"))}</label><input class="input" id="editor-title" value="${esc(state.draft.get("__title") ?? document.title)}" maxlength="512"></div><div class="help-text">${esc(metaText)}</div></div></div>${pagesHtml || emptyState("▤", t("editor.no_pages_title"), t("editor.no_pages_desc"))}</div>
-      <aside class="grid"><section class="card"><div class="card-header"><div><h2 class="card-title">${esc(t("editor.revisions"))}</h2><p class="card-subtitle">${esc(t("editor.revisions_sub"))}</p></div><span class="pill">${esc(t("editor.revisions_count", { count: revisions.length }))}</span></div><div class="card-body">${revisionsHtml}</div></section>
-      <section class="card"><div class="card-header"><div><h2 class="card-title">${esc(t("editor.export_options"))}</h2><p class="card-subtitle">${esc(t("editor.export_options_sub"))}</p></div></div><div class="card-body"><p class="help-text">${esc(t("editor.export_note"))}</p><div class="form-actions"><button class="button secondary small" id="export-epub">${esc(t("editor.export_epub"))}</button></div></div></section></aside></div>`;
+    const sidePanel = state.editorPanelOpen
+      ? `<aside class="ac-side-panel"><div class="ac-panel-head"><h2>${esc(t("editor.revisions"))}</h2><button type="button" class="ac-icon-button" id="toggle-revisions" aria-label="${esc(t("common.cancel"))}">×</button></div><p class="card-subtitle">${esc(t("editor.revisions_sub"))}</p><div class="ac-panel-body">${revisionsHtml}</div></aside>`
+      : "";
+    return `<div class="ac-workspace">
+      <div class="ac-toolbar">
+        <div class="ac-toolbar-group ac-toolbar-doc">
+          <a class="ac-tool-btn" href="#convert" title="${esc(t("common.back_to_library"))}" aria-label="${esc(t("common.back_to_library"))}">←</a>
+          <input class="ac-title-input" id="editor-title" value="${esc(state.draft.get("__title") ?? document.title)}" maxlength="512" aria-label="${esc(t("editor.document_title"))}">
+        </div>
+        <div class="ac-toolbar-group ac-page-controls">
+          <button type="button" class="ac-tool-btn" id="editor-prev-page" ${pageIndex === 0 ? "disabled" : ""} title="${esc(t("editor.prev_page"))}" aria-label="${esc(t("editor.prev_page"))}">‹</button>
+          <span class="ac-page-indicator"><input class="ac-page-input" id="editor-page-input" type="number" min="1" max="${pages.length}" value="${pageIndex + 1}" aria-label="${esc(t("editor.page", { n: pageIndex + 1 }))}"> / ${pages.length}</span>
+          <button type="button" class="ac-tool-btn" id="editor-next-page" ${pageIndex >= pages.length - 1 ? "disabled" : ""} title="${esc(t("editor.next_page"))}" aria-label="${esc(t("editor.next_page"))}">›</button>
+          <span class="ac-divider"></span>
+          <button type="button" class="ac-tool-btn" id="editor-zoom-out" title="${esc(t("editor.zoom_out"))}" aria-label="${esc(t("editor.zoom_out"))}">−</button>
+          <span class="ac-zoom-label" title="${esc(t("editor.zoom_label"))}">${zoom}%</span>
+          <button type="button" class="ac-tool-btn" id="editor-zoom-in" title="${esc(t("editor.zoom_in"))}" aria-label="${esc(t("editor.zoom_in"))}">+</button>
+          <button type="button" class="ac-tool-btn text" id="editor-zoom-fit">${esc(t("editor.fit_width"))}</button>
+        </div>
+        <div class="ac-toolbar-group ac-toolbar-actions">
+          <span class="save-state${dirtyClass}" id="save-state">${esc(saveLabel)}</span>
+          <button class="button small" id="save-document" ${state.saving ? "disabled" : ""}>${esc(t("editor.save"))}</button>
+          <button class="button secondary small" id="export-docx">${esc(t("editor.export_docx"))}</button>
+          <button class="button secondary small" id="export-pdf">${esc(t("editor.export_pdf"))}</button>
+          <button class="button secondary small" id="export-epub">${esc(t("editor.export_epub"))}</button>
+          <button class="button ghost small" id="toggle-revisions" aria-expanded="${state.editorPanelOpen ? "true" : "false"}">${esc(t("editor.revisions"))} <span class="ac-count">${revisions.length}</span></button>
+        </div>
+      </div>
+      <div class="ac-body${state.editorPanelOpen ? " panel-open" : ""}">
+        <aside class="ac-thumbs" aria-label="${esc(t("editor.pages"))}">${thumbs}</aside>
+        <section class="ac-canvas" id="editor-canvas">
+          <div class="ac-sheet" style="width:${pageWidthPx.toFixed(1)}px;min-height:${pageHeightPx.toFixed(1)}px">${blocksHtml}${emptySheet}</div>
+        </section>
+        ${sidePanel}
+      </div>
+    </div>`;
   }
 
   function render() {
@@ -755,14 +848,37 @@
       state.draft.set("__title", document.getElementById("editor-title").value);
       markEditorDirty();
     });
-    document.querySelectorAll("[data-block-id]").forEach((textarea) => textarea.addEventListener("input", () => {
-      state.draft.set(textarea.dataset.blockId, textarea.value);
+    document.querySelectorAll("[data-block-id]").forEach((element) => element.addEventListener("input", () => {
+      state.draft.set(element.dataset.blockId, readBlockText(element));
       markEditorDirty();
     }));
     document.querySelectorAll("[data-restore-revision]").forEach((button) => button.addEventListener("click", () => restoreRevision(button.dataset.restoreRevision)));
     document.getElementById("export-docx")?.addEventListener("click", () => exportDocument("docx"));
     document.getElementById("export-pdf")?.addEventListener("click", () => exportDocument("pdf"));
     document.getElementById("export-epub")?.addEventListener("click", () => exportDocument("epub"));
+    document.getElementById("editor-prev-page")?.addEventListener("click", () => setEditorPage(editorPageIndex(state.currentDocument) - 1));
+    document.getElementById("editor-next-page")?.addEventListener("click", () => setEditorPage(editorPageIndex(state.currentDocument) + 1));
+    document.getElementById("editor-page-input")?.addEventListener("change", (event) => {
+      const value = Number(event.currentTarget.value);
+      if (Number.isFinite(value)) setEditorPage(Math.round(value) - 1);
+    });
+    document.getElementById("editor-zoom-out")?.addEventListener("click", () => setEditorZoom(Number(state.editorZoom || 100) - 10));
+    document.getElementById("editor-zoom-in")?.addEventListener("click", () => setEditorZoom(Number(state.editorZoom || 100) + 10));
+    document.getElementById("editor-zoom-fit")?.addEventListener("click", () => {
+      const canvas = document.getElementById("editor-canvas");
+      const pages = state.currentDocument?.spec?.pages || [];
+      const page = pages[editorPageIndex(state.currentDocument)];
+      if (!canvas || !page) return;
+      const base = Number(page.width_pt ?? page.widthPt ?? 595) * (96 / 72);
+      if (base > 0) setEditorZoom(Math.floor(((canvas.clientWidth - 64) / base) * 100));
+    });
+    document.querySelectorAll("#toggle-revisions").forEach((button) => button.addEventListener("click", () => {
+      state.editorPanelOpen = !state.editorPanelOpen;
+      render();
+    }));
+    document.querySelectorAll("[data-editor-page]").forEach((button) => button.addEventListener("click", () => {
+      setEditorPage(Number(button.dataset.editorPage));
+    }));
   }
 
   async function uploadSelectedFile() {
@@ -861,6 +977,9 @@
     if (!safeId(id) || state.loadingDocument === id) return;
     state.loadingDocument = id;
     state.currentDocument = null;
+    state.editorPage = 0;
+    state.editorZoom = 100;
+    state.editorPanelOpen = false;
     render();
     try {
       const [{ document }, revisions] = await Promise.all([
@@ -902,7 +1021,7 @@
     for (const page of current.spec.pages || []) {
       for (const block of page.blocks || []) {
         const input = document.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
-        const text = input ? input.value : block.text;
+        const text = input ? readBlockText(input) : blockDraft(block);
         if (text !== block.text) edits.push({ blockId: block.id, text });
       }
     }
@@ -915,8 +1034,7 @@
     state.saving = true;
     const saveButton = documentElement("save-document");
     const label = documentElement("save-state");
-    const editorInputs = [...document.querySelectorAll("#editor-title, [data-block-id]")];
-    editorInputs.forEach((input) => { input.disabled = true; });
+    setEditorInputsEnabled(false);
     if (saveButton) { saveButton.disabled = true; saveButton.textContent = t("editor.saving"); }
     if (label) { label.textContent = t("editor.saving_changes"); label.className = "save-state"; }
     try {
@@ -939,7 +1057,7 @@
     } catch (error) {
       state.saving = false;
       state.dirty = true;
-      editorInputs.forEach((input) => { input.disabled = false; });
+      setEditorInputsEnabled(true);
       if (label) { label.textContent = error.message || t("editor.save_failed"); label.className = "save-state dirty"; }
       if (saveButton) { saveButton.disabled = false; saveButton.textContent = t("editor.retry_save"); }
       notify(error.message || t("editor.save_edits_failed"), true);

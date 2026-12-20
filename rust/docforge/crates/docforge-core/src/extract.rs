@@ -10,8 +10,8 @@ use crate::ingest::{page_texts, IngestError, PageText, TextItem};
 use crate::model::{BBox, Block, BlockKind, DocumentSpec, Meta, PageSpec};
 
 const PARAGRAPH_GAP_FACTOR: f32 = 0.8;
-const INDENT_CHANGE_FACTOR: f32 = 1.6;
-const LINE_CENTER_TOLERANCE_FACTOR: f32 = 0.35;
+const INDENT_CHANGE_FACTOR: f32 = 0.9;
+const LINE_CENTER_TOLERANCE_FACTOR: f32 = 0.42;
 const COLUMN_SPLIT_GAP_FACTOR: f32 = 2.5;
 const TABLE_CELL_GAP_FACTOR: f32 = 2.5;
 
@@ -148,28 +148,36 @@ fn build_lines(items: &[TextItem]) -> Vec<TextLine> {
             .then_with(|| left.x0_pt.total_cmp(&right.x0_pt))
     });
 
-    let mut lines: Vec<TextLine> = Vec::new();
+    // First cluster segments into horizontal bands by baseline, independent of
+    // their x position. Some PDF producers emit fragments out of reading order
+    // (superscripts, italic spans, punctuation), so horizontal grouping must be
+    // performed after the whole band is known.
+    let mut bands: Vec<LineBand> = Vec::new();
     for item in items {
         let text = normalize_text(&item.text);
         if text.is_empty() {
             continue;
         }
-        if let Some(line) = lines.last_mut() {
-            if same_line(line, &item) {
-                append_segment(line, &item, &text);
-                continue;
+        let mut best: Option<(usize, f32)> = None;
+        for (index, band) in bands.iter().enumerate() {
+            if band.matches(&item) {
+                let distance = (band.reference_center - center_y_item(&item)).abs();
+                if best.is_none_or(|(_, best_distance)| distance < best_distance) {
+                    best = Some((index, distance));
+                }
             }
         }
-        lines.push(TextLine {
-            text,
-            x0_pt: item.x0_pt,
-            y0_pt: item.y0_pt,
-            x1_pt: item.x1_pt,
-            y1_pt: item.y1_pt,
-            font_size_pt: positive_font_size(&item),
-        });
+        if let Some((index, _)) = best {
+            bands[index].insert(item, text);
+        } else {
+            bands.push(LineBand::new(item, text));
+        }
     }
 
+    let mut lines = Vec::new();
+    for band in bands {
+        lines.extend(band.into_lines());
+    }
     lines.sort_by(|left, right| {
         center_y(left)
             .total_cmp(&center_y(right))
@@ -178,40 +186,116 @@ fn build_lines(items: &[TextItem]) -> Vec<TextLine> {
     lines
 }
 
+#[derive(Debug, Clone)]
+struct LineBand {
+    segments: Vec<(TextItem, String)>,
+    y0_pt: f32,
+    y1_pt: f32,
+    font_size_pt: f32,
+    reference_center: f32,
+}
+
+impl LineBand {
+    fn new(item: TextItem, text: String) -> Self {
+        Self {
+            y0_pt: item.y0_pt,
+            y1_pt: item.y1_pt,
+            font_size_pt: positive_font_size(&item),
+            reference_center: center_y_item(&item),
+            segments: vec![(item, text)],
+        }
+    }
+
+    fn matches(&self, item: &TextItem) -> bool {
+        let font_size = self.font_size_pt.max(positive_font_size(item));
+        let vertical_tolerance = (font_size * LINE_CENTER_TOLERANCE_FACTOR).max(1.0);
+        (self.reference_center - center_y_item(item)).abs() <= vertical_tolerance
+    }
+
+    fn insert(&mut self, item: TextItem, text: String) {
+        let font_size = positive_font_size(&item);
+        if font_size > self.font_size_pt {
+            self.font_size_pt = font_size;
+            self.reference_center = center_y_item(&item);
+        }
+        self.y0_pt = self.y0_pt.min(item.y0_pt);
+        self.y1_pt = self.y1_pt.max(item.y1_pt);
+        self.segments.push((item, text));
+    }
+
+    fn into_lines(mut self) -> Vec<TextLine> {
+        self.segments.sort_by(|left, right| {
+            left.0
+                .x0_pt
+                .total_cmp(&right.0.x0_pt)
+                .then_with(|| left.0.x1_pt.total_cmp(&right.0.x1_pt))
+        });
+        let mut lines = Vec::new();
+        let mut run: Vec<(TextItem, String)> = Vec::new();
+        for (item, text) in self.segments {
+            if let Some((previous, _)) = run.last() {
+                let gap = item.x0_pt - previous.x1_pt;
+                let font_size = positive_font_size(&item).max(positive_font_size(previous));
+                if gap > font_size * COLUMN_SPLIT_GAP_FACTOR {
+                    if let Some(line) = finish_line(std::mem::take(&mut run)) {
+                        lines.push(line);
+                    }
+                }
+            }
+            run.push((item, text));
+        }
+        if let Some(line) = finish_line(run) {
+            lines.push(line);
+        }
+        lines
+    }
+}
+
+fn finish_line(segments: Vec<(TextItem, String)>) -> Option<TextLine> {
+    let first = segments.first()?;
+    let mut line = TextLine {
+        text: String::new(),
+        x0_pt: first.0.x0_pt,
+        y0_pt: first.0.y0_pt,
+        x1_pt: first.0.x1_pt,
+        y1_pt: first.0.y1_pt,
+        font_size_pt: positive_font_size(&first.0),
+    };
+    let mut previous_x1 = first.0.x1_pt;
+    let mut previous_font = positive_font_size(&first.0);
+    for (index, (item, segment)) in segments.into_iter().enumerate() {
+        let font_size = positive_font_size(&item);
+        if index > 0 {
+            let gap = item.x0_pt - previous_x1;
+            let threshold = font_size.max(previous_font) * 0.18;
+            let previous_character = line.text.chars().next_back();
+            let next_character = segment.chars().next();
+            let needs_space = gap > threshold
+                && !previous_character
+                    .is_some_and(|character| character.is_whitespace() || is_hyphen(character))
+                && !next_character.is_some_and(char::is_whitespace);
+            if needs_space {
+                line.text.push(' ');
+            }
+            line.x0_pt = line.x0_pt.min(item.x0_pt);
+            line.y0_pt = line.y0_pt.min(item.y0_pt);
+            line.x1_pt = line.x1_pt.max(item.x1_pt);
+            line.y1_pt = line.y1_pt.max(item.y1_pt);
+            line.font_size_pt = line.font_size_pt.max(font_size);
+        }
+        line.text.push_str(&segment);
+        previous_x1 = item.x1_pt.max(previous_x1);
+        previous_font = font_size;
+    }
+    Some(line)
+}
+
 fn center_y(line: &TextLine) -> f32 {
     (line.y0_pt + line.y1_pt) / 2.0
 }
 
 fn center_y_item(item: &TextItem) -> f32 {
     (item.y0_pt + item.y1_pt) / 2.0
-}
-
-fn same_line(line: &TextLine, item: &TextItem) -> bool {
-    let font_size = line.font_size_pt.min(positive_font_size(item));
-    let vertical_tolerance = (font_size * LINE_CENTER_TOLERANCE_FACTOR).max(1.0);
-    let horizontal_gap = item.x0_pt - line.x1_pt;
-    let maximum_inline_gap = font_size * COLUMN_SPLIT_GAP_FACTOR;
-    (center_y(line) - center_y_item(item)).abs() <= vertical_tolerance
-        && horizontal_gap <= maximum_inline_gap
-}
-
-fn append_segment(line: &mut TextLine, item: &TextItem, text: &str) {
-    let gap = item.x0_pt - line.x1_pt;
-    let previous_character = line.text.chars().next_back();
-    let next_character = text.chars().next();
-    let needs_space = gap > positive_font_size(item) * 0.18
-        && !previous_character
-            .is_some_and(|character| character.is_whitespace() || is_hyphen(character))
-        && !next_character.is_some_and(char::is_whitespace);
-    if needs_space {
-        line.text.push(' ');
-    }
-    line.text.push_str(text);
-    line.x0_pt = line.x0_pt.min(item.x0_pt);
-    line.y0_pt = line.y0_pt.min(item.y0_pt);
-    line.x1_pt = line.x1_pt.max(item.x1_pt);
-    line.y1_pt = line.y1_pt.max(item.y1_pt);
-    line.font_size_pt = line.font_size_pt.max(positive_font_size(item));
 }
 
 fn is_hyphen(character: char) -> bool {
@@ -274,7 +358,7 @@ fn blocks_from_lines(
             let vertical_gap = line.y0_pt - current.y1_pt;
             let indent = line.x0_pt - current.x0_pt;
             vertical_gap > current.font_size_pt * PARAGRAPH_GAP_FACTOR
-                || indent.abs() > current.font_size_pt * INDENT_CHANGE_FACTOR
+                || indent > current.font_size_pt * INDENT_CHANGE_FACTOR
         });
         if starts_new_paragraph {
             flush_paragraph(&mut paragraph, &mut blocks);
@@ -518,13 +602,6 @@ fn list_item_text(text: &str) -> Option<String> {
         }
     }
 
-    let token = trimmed.split_whitespace().next()?;
-    let number = token
-        .strip_suffix('.')
-        .or_else(|| token.strip_suffix(')'))?;
-    if !number.is_empty() && number.chars().all(|character| character.is_ascii_digit()) {
-        return Some(trimmed[token.len()..].trim_start().to_string());
-    }
     None
 }
 
@@ -626,7 +703,35 @@ fn join_lines(lines: &[String]) -> String {
 }
 
 fn normalize_text(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut normalized = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character == '\u{2}' {
+            normalized.push('-');
+            continue;
+        }
+        if character.is_control() && !character.is_whitespace() {
+            continue;
+        }
+        normalized.push(repair_pdf_character(character));
+    }
+    normalized.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Repairs a common broken ToUnicode mapping in XeTeX/PDFium text layers.
+///
+/// Some subset fonts map a single ASCII byte to a two-byte Unicode code point
+/// whose low byte is zero and whose high byte is the original ASCII character
+/// (for example U+5400 for `T`). Restrict the repair to the CJK Unified
+/// Ideographs block so ordinary CJK text is unaffected.
+fn repair_pdf_character(character: char) -> char {
+    let code = character as u32;
+    if (0x3400..=0x9FFF).contains(&code) && code & 0xFF == 0 {
+        let high = (code >> 8) as u8;
+        if (0x20..=0x7E).contains(&high) {
+            return char::from(high);
+        }
+    }
+    character
 }
 
 fn median(values: &[f32]) -> f32 {
@@ -780,6 +885,34 @@ mod tests {
         assert_eq!(blocks[0].kind, BlockKind::Title);
         assert_eq!(blocks[1].text, "Left column starts Left column ends");
         assert_eq!(blocks[2].text, "Right column starts Right column ends");
+    }
+
+    #[test]
+    fn repairs_xetex_unicode_mapping_control_hyphens_and_reorders_segments() {
+        let mut page = page(0, "");
+        page.width_pt = 405.35;
+        page.height_pt = 575.43;
+        page.items = vec![
+            item(
+                "необходимо изучить и преж\u{2}",
+                118.2,
+                62.1,
+                367.1,
+                72.4,
+                10.9,
+            ),
+            item("1 ", 111.8, 62.3, 114.1, 65.9, 8.0),
+            item(". Теперь", 73.6, 62.6, 111.3, 72.4, 10.9),
+            item("1", 68.6, 64.9, 72.7, 69.9, 10.9),
+            item("де всего — 吀栀e ti\u{2}", 54.1, 76.5, 365.3, 86.0, 10.9),
+            item("tle on昀椀nd", 54.1, 89.1, 365.3, 99.5, 10.9),
+        ];
+        let document = document_from_page_texts(Path::new("book.pdf"), &[page], "ru");
+        let text = &document.pages[0].blocks[0].text;
+        assert_eq!(
+            text,
+            "1. Теперь1 необходимо изучить и прежде всего — The title onfind"
+        );
     }
 
     #[test]

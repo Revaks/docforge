@@ -647,6 +647,10 @@ impl AppState {
         .await
     }
 
+    pub(crate) async fn job_cancel_flag(&self, id: &str) -> Option<Arc<AtomicBool>> {
+        self.inner.cancellations.lock().await.get(id).cloned()
+    }
+
     pub(crate) async fn job_cancel_requested(&self, id: &str) -> bool {
         self.inner
             .cancellations

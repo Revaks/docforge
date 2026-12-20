@@ -3,6 +3,8 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -72,6 +74,8 @@ pub enum OcrError {
     Io(#[from] io::Error),
     #[error("Tesseract returned non-UTF-8 TSV output")]
     InvalidUtf8,
+    #[error("OCR was cancelled")]
+    Cancelled,
 }
 
 /// Pluggable OCR engine. Implementations return already-grouped paragraphs.
@@ -380,6 +384,7 @@ fn union_bbox(left: BBox, right: BBox) -> BBox {
 pub struct TesseractCli {
     program: OsString,
     timeout: Duration,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for TesseractCli {
@@ -393,6 +398,7 @@ impl TesseractCli {
         Self {
             program: OsString::from("tesseract"),
             timeout: DEFAULT_TESSERACT_TIMEOUT,
+            cancel: None,
         }
     }
 
@@ -401,12 +407,19 @@ impl TesseractCli {
         Self {
             program: program.into(),
             timeout: DEFAULT_TESSERACT_TIMEOUT,
+            cancel: None,
         }
     }
 
     /// Override the process timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Attach a cooperative cancellation flag polled while Tesseract runs.
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(cancel);
         self
     }
 
@@ -442,6 +455,13 @@ impl TesseractCli {
     }
 
     fn run_tesseract(&self, image_path: &Path, language: &str) -> Result<String, OcrError> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(OcrError::Cancelled);
+        }
         let mapped_language = map_tesseract_languages(language)?;
         let mut command = Command::new(&self.program);
         command
@@ -479,6 +499,17 @@ impl TesseractCli {
         let started = Instant::now();
 
         let status: ExitStatus = loop {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = join_pipe(stdout_reader);
+                let _ = join_pipe(stderr_reader);
+                return Err(OcrError::Cancelled);
+            }
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if started.elapsed() >= self.timeout => {
@@ -613,6 +644,14 @@ mod tests {
         assert_eq!(paragraphs[0].lines[0].words.len(), 2);
         assert_eq!(paragraphs[0].bbox, BBox::new(0.1, 0.2, 0.7, 0.5));
         assert_eq!(paragraphs[1].text, "Block");
+    }
+
+    #[test]
+    fn cancelled_tesseract_run_returns_cancelled_without_spawning() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let engine = TesseractCli::new().with_cancel(flag);
+        let result = engine.recognize(Path::new("missing.png"), 10, 10, "eng");
+        assert!(matches!(result, Err(OcrError::Cancelled)));
     }
 
     #[test]
