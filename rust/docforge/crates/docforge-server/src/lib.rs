@@ -571,8 +571,14 @@ mod tests {
             comparison["files"].as_array().map(|files| files.len()),
             Some(2)
         );
-        assert_eq!(comparison["files"][0]["name"], "acceptance-vs-other-version.json");
-        assert_eq!(comparison["files"][1]["name"], "acceptance-vs-other-version.html");
+        assert_eq!(
+            comparison["files"][0]["name"],
+            "acceptance-vs-other-version.json"
+        );
+        assert_eq!(
+            comparison["files"][1]["name"],
+            "acceptance-vs-other-version.html"
+        );
         for (filename, content_type) in [
             ("acceptance-vs-other-version.json", "application/json"),
             ("acceptance-vs-other-version.html", "text/html"),
@@ -680,8 +686,7 @@ mod tests {
     #[tokio::test]
     async fn digitize_job_downloads_searchable_pdf_and_docx_over_http_when_ocr_is_available() {
         let _pdfium_guard = PDFIUM_TEST_LOCK.lock().await;
-        let required = std::env::var("DOCFORGE_REQUIRE_TESSERACT")
-            .is_ok_and(|value| value == "1");
+        let required = std::env::var("DOCFORGE_REQUIRE_TESSERACT").is_ok_and(|value| value == "1");
         let tesseract_available = docforge_core::TesseractCli::new().is_available();
         let english_data_installed = Command::new("tesseract")
             .args(["--list-langs"])
@@ -699,7 +704,9 @@ mod tests {
                     "Tesseract with eng trained data and a searchable-PDF font is required for this CI test"
                 );
             }
-            eprintln!("Skipping HTTP OCR e2e: required Tesseract, eng data, or PDF font is missing");
+            eprintln!(
+                "Skipping HTTP OCR e2e: required Tesseract, eng data, or PDF font is missing"
+            );
             return;
         }
 
@@ -803,8 +810,7 @@ mod tests {
         assert!(docx_bytes.starts_with(b"PK\x03\x04"));
         let docx_path = temporary.path().join("downloaded-ocr.docx");
         std::fs::write(&docx_path, &docx_bytes).expect("write downloaded OCR DOCX");
-        let docx_spec =
-            docforge_core::read_docx(&docx_path, "eng").expect("parse digitized DOCX");
+        let docx_spec = docforge_core::read_docx(&docx_path, "eng").expect("parse digitized DOCX");
         let docx_text = docx_spec
             .pages
             .iter()
@@ -830,7 +836,10 @@ mod tests {
         )
         .await;
         let digitized_document = json_body(digitized_document).await;
-        assert_eq!(digitized_document["document"]["title"], "OCR Acceptance Scan");
+        assert_eq!(
+            digitized_document["document"]["title"],
+            "OCR Acceptance Scan"
+        );
     }
 
     #[tokio::test]
@@ -889,8 +898,8 @@ mod tests {
         let temporary = tempfile::tempdir().expect("temporary edit workspace");
         let source = temporary.path().join("Research Notes.pdf");
         std::fs::write(&source, synthetic_pdf()).expect("write local PDF fixture");
-        let state = AppState::new(temporary.path().join("data"))
-            .expect("initialize edit workspace");
+        let state =
+            AppState::new(temporary.path().join("data")).expect("initialize edit workspace");
         let token = state.auth_token().to_string();
         let document_id = import_local_file(&state, &source)
             .await
@@ -905,11 +914,7 @@ mod tests {
         let app = router_with_state(state);
         let response = send(
             &app,
-            authorized_request(
-                "GET",
-                &format!("/api/documents/{document_id}"),
-                &token,
-            ),
+            authorized_request("GET", &format!("/api/documents/{document_id}"), &token),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
