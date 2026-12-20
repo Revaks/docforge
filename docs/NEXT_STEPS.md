@@ -17,24 +17,33 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   реализованы; fmt, strict Clippy, workspace tests и обязательный Linux OCR e2e
   прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
   на Ubuntu/Windows. Ручная приёмка реальных сканов/PDF и DOCX остаётся открытой.
-- Этап 4 — `compare` реализован в текущей рабочей ветке; PR/финальный CI ещё
-  ожидаются. Включает bounded Myers diff, JSON/HTML отчёты, page MAD similarity,
-  PDFium и DOCX → PDF через LibreOffice.
-- Этапы 5–6: полноценный API/jobs/SPA/editor и расширенная интеграционная приёмка.
+- Этап 4 — `compare` смержен в `main` как PR #5 после успешного fmt, strict
+  Clippy, workspace tests и CLI help на Ubuntu/Windows (CI run 50474490357).
+  Реальная ручная проверка документов остаётся открытой.
+- Этап 5 реализован в текущей ветке `arena/65c0ee43-docforge`: локальный API,
+  фоновые jobs/SSE, build-free SPA/editor, ревизии/экспорт и CLI `ui`/`edit`.
+  HTTP и CLI integration tests, `cargo fmt --all --check`, strict Clippy,
+  `cargo test --workspace --locked` и CLI help прошли на Ubuntu/Windows в
+  [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153).
+  PR #7 открыт; ручная браузерная приёмка ещё не выполнена.
+- Этап 6 — cross-platform качество и расширенная интеграционная приёмка; текущий
+  приоритет — ручная браузерная приёмка Stage 5, затем реальные документы этапов
+  2–4 и дополнительная проверка качества/совместимости.
 
 ## Ближайшие действия
 
-1. Довести этап 4 до зелёного CI на Ubuntu/Windows: `cargo fmt --all --check`,
-   strict Clippy, весь workspace test suite и CLI `--help`; отдельно проверить,
-   что Ubuntu DOCX page comparison проходит с LibreOffice, а Windows остаётся
-   зелёным без требования `soffice`.
-2. После CI вручную проверить `compare` на реальных PDF/DOCX и сканах. Тесты
-   синтетических PDF/изображений проверяют интеграцию и метрику, но не качество
-   layout, OCR или реальные документы.
-3. Провести ранее отложенную ручную приёмку этапов 2–3 на реальных PDF/DOCX и
-   сканах в Word/LibreOffice; синтетические тесты её не заменяют.
-4. Затем продолжить этап 5: API/jobs, SPA/editor; этап 6 — расширенная
-   cross-platform интеграционная приёмка.
+1. Провести ручную браузерную приёмку открытого Stage 5 PR #7 через `docforge ui`
+   и `docforge edit <file>`: обмен токена, hash-route, прогресс upload, job/SSE
+   updates и downloads, editor autosave/revision restore и export. При проблемах
+   исправить SPA/API и повторить CI.
+2. Проверить OCR на реальных сканах/PDF и качество Tesseract/layout; синтетический
+   OCR e2e подтверждает прохождение конвейера, но не точность на сложных документах.
+3. Провести ранее отложенную приёмку Stage 2–3 на реальных PDF/DOCX в
+   Word/LibreOffice и проверить ограничения layout/interoperability.
+4. Проверить compare на реальных PDF/DOCX/сканах; synthetic fixtures не проверяют
+   качество страниц и отчётов на реальных документах.
+5. После ручных проверок завершить расширенную cross-platform integration/quality
+   приёмку Stage 6.
 
 ## Технические ограничения и установки
 
@@ -77,6 +86,7 @@ cargo run --locked -p docforge-cli -- compare old.pdf new.pdf --json --pages
 ```
 
 В этой sandbox-копии нет `cargo`, `rustc` и `rustfmt`, поэтому локальные Rust-команды
-невозможны. Текущие проверки прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
-на Ubuntu и Windows. Весь код и CI остаются в `rust/docforge` и
-`.github/workflows/docforge.yml`.
+невозможны. Текущая Stage 5 версия прошла fmt, strict Clippy, полный workspace
+suite и CLI help на Ubuntu/Windows в [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153).
+Ubuntu job также выполнил обязательный OCR e2e. Весь код и CI остаются в
+`rust/docforge` и `.github/workflows/docforge.yml`.

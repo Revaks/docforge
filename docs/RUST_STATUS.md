@@ -13,9 +13,15 @@
   `cargo test --workspace --locked` и CLI `--help` прошли на Ubuntu и Windows;
   обязательный Linux OCR e2e также прошёл. [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782).
   Ручная приёмка на реальных сканах/PDF и DOCX остаётся открытой.
-- Этап 4: реализация `compare` добавлена в текущую ветку; финальный CI Ubuntu/
-  Windows ещё ожидается. Этапы 5–6 (полноценный API/UI/editor и расширенная
-  интеграционная приёмка) не реализованы.
+- Этап 4: `compare` прошёл fmt, strict Clippy, workspace tests и CLI help на
+  Ubuntu/Windows в CI run 50474490357; PR #5 смержен в `main` на `9f69e90`.
+- Этап 5: в текущей ветке реализованы локальные API/jobs/SSE, встроенная SPA,
+  редактор с ревизиями/экспортом и CLI `ui`/`edit`. Добавлены HTTP acceptance и
+  CLI integration tests. В [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153)
+  на Ubuntu и Windows прошли `cargo fmt --all --check`, strict Clippy, полный
+  `cargo test --workspace --locked` и CLI help; на Ubuntu прошёл обязательный OCR
+  e2e. Stage 5 PR #7 открыт. Ручная браузерная приёмка не выполнялась.
+- Этап 6: расширенная cross-platform integration/quality приёмка остаётся впереди.
 
 ## Этап 3 — OCR / `digitize`
 
@@ -88,9 +94,37 @@
   JSON roundtrip и image MAD. CLI acceptance создаёт синтетические PDF без бинарных
   fixtures, проверяет PDFium page render, JSON-only stdout, HTML report, mismatched
   page counts, raster inputs и DOCX/LibreOffice при наличии инструмента.
-- CI run для этапа 4 ещё не подтверждён; после завершения fmt, Clippy и тестов
-  обновить статус ссылкой на workflow. Реальная ручная приёмка документов не
-  заменяется synthetic tests.
+- CI run 50474490357 подтвердил fmt, strict Clippy, workspace tests и CLI help
+  на Ubuntu и Windows; PR #5 смержен. Реальная ручная приёмка compare на PDF/DOCX/
+  сканах остаётся открытой.
+
+## Этап 5 — Web UI + editor (реализация в текущей ветке)
+
+- `docforge-server` хранит uploads, `DocumentSpec`, настройки, jobs, output-файлы
+  и JSON revision snapshots локально в выбранном data-dir. Идентификаторы и
+  output paths валидируются; состояние jobs восстанавливается после перезапуска.
+- Axum API включает `/health`, `/api/system`, `/api/state`, session exchange,
+  uploads, documents/revisions/export, jobs/cancel/download/result и SSE. UI token
+  обменивается на HttpOnly/SameSite cookie; прочие API routes защищены token auth,
+  а cookie-authenticated writes сверяют Origin с Host.
+- Задачи conversion, OCR/digitize и comparison используют существующий
+  `docforge-core`. Upload ограничен 64 MiB; внешние Tesseract/LibreOffice/EPUBCheck
+  не устанавливаются автоматически и сообщают явную ошибку при отсутствии.
+- Встроенная SPA — обычные `include_str!` HTML/CSS/JS assets без Node/npm build:
+  Convert, Digitize, Compare, Jobs, Settings, editor hash-route; upload progress,
+  polling + SSE, text autosave, revisions и DOCX/EPUB/PDF export.
+- Сервер слушает только `127.0.0.1`. CLI `ui` поддерживает `--port`/`--data-dir`;
+  `edit <file>` импортирует локальный PDF/DOCX/растр и открывает маршрут editor.
+  Локальные каталоги данных исключены из Git.
+- HTTP acceptance tests покрывают health/SPA fallback, auth/session cookie,
+  блокировку cross-origin writes по cookie, synthetic PDF upload, conversion +
+  download, SSE terminal event, text + page-comparison job/reports, editor patch +
+  revision, DOCX export + download, persistence/settings, удаление upload и
+  cancellation; CLI integration tests проверяют help и обработку отсутствующего
+  файла. Полный workspace suite прошёл в Stage 5 CI на Ubuntu и Windows.
+- Локально отсутствует Rust toolchain, поэтому Rust-команды выполнялись CI, а не
+  sandbox. JavaScript syntax/HTML/whitespace smoke checks дополняют, но не заменяют
+  Rust-проверки. Ручная браузерная приёмка Stage 5 ещё не выполнялась.
 
 ## Базовые компоненты и сохранённые ограничения
 
@@ -114,21 +148,22 @@
 
 ## Оставшаяся работа
 
-1. Провести ручную проверку OCR на реальных сканах/PDF и проверить качество
-   Tesseract/layout. Synthetic e2e подтверждает прохождение пайплайна, но не
-   точность распознавания или устойчивость на сложных макетах.
-2. До закрытия этапа 2 проверить реальные PDF/DOCX в Word/LibreOffice и сохранить
-   ограничения `extract_pdf`/DOCX roundtrip.
-3. После зелёного CI провести ручную приёмку compare на реальных PDF/DOCX/сканах;
-   synthetic fixtures не проверяют качество OCR и interoperability.
-4. Этапы 5–6: API/jobs, SPA/editor и расширенная cross-platform интеграционная
-   приёмка.
+1. Провести ручную browser-приёмку Stage 5 по полному сценарию и при необходимости
+   исправить интеграцию SPA/API; Rust CI для текущей реализации уже зелёный.
+2. Проверить OCR на реальных сканах/PDF и качество Tesseract/layout. Synthetic e2e
+   подтверждает pipeline, но не точность на сложных документах.
+3. Провести ранее отложенную ручную приёмку этапов 2–4 на реальных PDF/DOCX/сканах
+   в Word/LibreOffice; отдельно проверить compare reports и сохранить ограничения
+   `extract_pdf`/DOCX roundtrip. Synthetic tests не заменяют реальную проверку.
+4. Выполнить расширенную cross-platform интеграционную приёмку Stage 6.
 
 ## Локальные проверки
 
 В текущем sandbox отсутствуют `cargo`, `rustc` и `rustfmt`, поэтому Rust-команды
-локально не запускались. Все команды ниже прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
-на Ubuntu и Windows:
+локально не запускались. Все перечисленные ниже команды для текущего Stage 5
+прошли на Ubuntu и Windows в [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153).
+Run 50468629782 остаётся историческим подтверждением Stage 3, а run 50474490357 —
+Stage 4.
 
 ```sh
 cd rust/docforge

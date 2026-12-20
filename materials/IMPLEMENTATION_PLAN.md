@@ -43,7 +43,7 @@ docforge-materials/
     │   ├── docforge-core/    # модель, извлечение, конвертеры, OCR, diff, рендер
     │   ├── docforge-cli/     # CLI (clap)
     │   └── docforge-server/  # локальный HTTP-сервер (axum) + встроенная SPA
-    └── web/                  # SPA (Vite + Vue 3 / TS), встраивается в бинарник
+    │       └── web/          # build-free HTML/CSS/JS assets, embedded через include_str!
 ```
 
 ---
@@ -67,7 +67,7 @@ docforge-materials/
 | CLI | `clap` (derive) | Стандартная CLI-надстройка | `argh`, `lexopt` |
 | Сериализация/конфиг | `serde`, `serde_json`, `toml`, `directories` | Конфиг в `%APPDATA%`/`~/.config`, JSON для IR | `figment` для layered config |
 | Ошибки/логи | `thiserror` (библиотека) + `anyhow` (CLI) + `tracing` | Отдельный error-type для lib и удобный CLI | — |
-| SPA-замочка | `rust-embed` | Бинарь = один файл, SPA вшита в бинарник | `include_dir` |
+| Встраивание SPA | `include_str!` | Статические HTML/CSS/JS в бинарнике без build dependency | `rust-embed`/`include_dir` |
 
 Ключевой принцип: **всё, что нужно писать в форматах (DOCX, EPUB), пишем своими средствами на `zip` + `quick-xml`** — форматы OPC/EPUB документированы, а собственный writer даёт предсказуемый, тестируемый результат. Внешние инструменты (LibreOffice, Tesseract, Java/epubcheck) — только как опциональные «внешние» эффекты, с честной ошибкой «инструмент не найден» вместо скрытого fallback. Окружение заказчика (2026-12-18): нет LibreOffice, нет Java, нет Tesseract — план предполагает установку/проверку их в этапе 1, но деградирует честно, если их нет.
 
@@ -175,12 +175,12 @@ docforge epub-check <file>           # проверка EPUB 3 внешним ep
 
 ## 7. Веб-интерфейс
 
-Отдельная SPA-страница, вшита в бинарник через `rust-embed`; сервер на `axum` локально (`127.0.0.1`). Паттерны берём из референса (`research/explore-frontend-ui.md`), не копируем код: hash-роутинг, токен→HttpOnly cookie, JSON API, задачи с прогрессом, `useDraft` для редактируемого состояния.
+SPA — обычные HTML/CSS/JavaScript assets, вшитые compile-time через `include_str!`: без framework/npm build и без отдельного web toolchain. Сервер `axum` слушает только локальный `127.0.0.1`. Используются hash-роутинг, обмен токена на HttpOnly cookie, JSON API, job progress через polling/SSE и локальный editor draft.
 
 Разделы SPA: **Convert** (PDF→DOCX/EPUB, DOCX→PDF), **Digitize** (сканы → searchable PDF/DOCX), **Compare** (два файла → diff + таблица схожести страниц), **Editor** (правка текста по абзацам, экспорт DOCX/PDF), **Jobs/Settings**.
 
 ### 7.1. Токен и доступ
-Один пользователь (локально). Токен генерируется при первом запуске, передаётся в URL (`http://127.0.0.1:8765/#token=...`) — SPA погашает токен → HttpOnly cookie; все `/api/*` требуют cookie. Без токена → форма setup (как в референсе).
+Один пользователь (локально). Токен генерируется при первом запуске и передаётся в URL (`http://127.0.0.1:8765/#token=...`); SPA обменивает его на HttpOnly/SameSite cookie для browser-запросов. API также принимает явный auth header для CLI/local automation. Cookie-authenticated writes проверяют Origin против Host; без валидного credential открывается setup/session flow.
 
 ### 7.2. API (JSON), наброс
 
@@ -189,26 +189,25 @@ GET    /api/system                       # версии, доступные вн
 GET    /api/state                        # конфиг, язык по умолчанию, последние работы
 POST   /api/uploads                      # загрузка файла (XHR + прогресс)
 DELETE /api/uploads/:id
-POST   /api/jobs                         # создать задачу: {kind: convert|digitize|compare, file, options}
-GET    /api/jobs                         # список задач (running/done/failed/paused)
+POST   /api/jobs                         # kind + documentId/uploadId + options
+GET    /api/jobs                         # список задач (queued/running/done/failed; cancellation указан в stage)
 POST   /api/jobs/:id/cancel
 GET    /api/jobs/:id/result              # итог: выходной файл(ы), статус этапа, ошибки
 GET    /api/jobs/:id/download?format=    # скачать выходной файл
 GET    /api/documents/:id                # загруженный документ (DocumentSpec) для редактора
-PATCH  /api/documents/:id                # правка блоков: {revisions: [{block_id, text}]}
+PATCH  /api/documents/:id                # правка блоков: {edits: [{blockId, text}], title?, note?}
 POST   /api/documents/:id/export         # {format: docx|pdf}
 SSE    /api/jobs/:id/events              # прогресс задачи (этап, done/total)
 ```
 
 ### 7.3. Задача (Job)
-Каждая задача — в своём фоновом потоке (как в референсе): `queued → running → {done, failed, paused}`. Прогресс — этап + done/total; опрос UI каждые 800 мс (активные) и 4 с (покой) — из референса. Для editor-сохранений: JSON-ревизия на диске, без отдельных Job-объекта.
+Каждая задача выполняется в фоне: `queued → running → done|failed`; отмена проходит через stage `cancelling` и завершается с stage `cancelled`. UI получает progress через SSE и polling (около 0.9–1.1 с для активных jobs и 4.5 с в покое). Для editor-сохранений создаётся JSON revision snapshot без отдельного Job-объекта.
 
-### 7.4. SPA-структура (по референсу)
-- `App.vue` — hash-роутер (`#convert`, `#digitize`, `#compare`, `#editor/:id`, `#conversions`, `#settings`); nav с бейджем активных задач; toast.
-- `api.ts` — типизированный клиент (`call<T>`), `upload()` через XHR с прогрессом.
-- `store.ts` — `reactive` состояние (state/system/jobs/toast); `jobs.ts` — поллинг статуса; `leave.ts` — guard от потери правок; `draft.ts` — редактируемая копия состояния.
-- `styles.css` — CSS-vars light/dark + компоненты, общий для всех разделов.
-- Editor-раздел: список абзацев по странице, textarea на абзац, автосохранение (debounce), таблица инструментов (экспорт DOCX/PDF), счётчик правок.
+### 7.4. SPA-структура
+- `rust/docforge/crates/docforge-server/web/index.html` — app shell, navigation и области разделов.
+- `rust/docforge/crates/docforge-server/web/app.js` — build-free hash-router, DOM rendering, API/session helpers, XHR upload progress, job polling/SSE и editor draft/autosave/revision flows.
+- `rust/docforge/crates/docforge-server/web/styles.css` — responsive CSS variables и компоненты для Convert, Digitize, Compare, Jobs, Settings и Editor.
+- Editor-раздел: текстовые блоки по страницам, debounced autosave, revision history/restore, экспорт DOCX/EPUB/PDF и счётчик правок.
 
 ### 7.5. Интеграция с CLI
 `docforge ui` запускает тот же сервер (один бинарник). `docforge edit <file>` открывает `http://127.0.0.1:<port>/#editor/:id` в браузере.
@@ -219,17 +218,17 @@ SSE    /api/jobs/:id/events              # прогресс задачи (эта
 - **Unit**: модели (DocumentSpec roundtrip JSON), diff, OPC-writer (сверка с python-генерённым DOCX), EPUB-пакет (zip-структура, mimetype STORE, XHTML валидность), searchable PDF (текст ищется через lopdf), ImageRef/bbox-хелперы.
 - **Интеграционные**: `DocumentSpec` → DOCX → `DocumentSpec` (roundtrip); PDF → DocumentSpec (синтетический PDF, генерируется в тесте через lopdf); скан → searchable PDF (синтетический растр → Tesseract если доступен; иначе пропуск).
 - **CLI**: `docforge --help`, `docforge convert` на синтетическом PDF (smoke), exit-коды.
-- **Server**: `axum` на 127.0.0.1 с инъектированным SPA-заглушкой; health + один Job lifecycle (queued→done). Без браузера; Playwright-тесты — stretch.
+- **Server**: in-process Axum acceptance через health/static SPA, auth/session cookie, uploads, conversion/OCR/compare jobs, SSE, editor revisions/export, persistence, cancellation и безопасное удаление. Тесты без браузера; отдельная ручная browser acceptance остаётся необходимой.
 
 ### 8.2. Фикстуры и генерация
 - Синтетические PDF — на `lopdf` (векторные, без растров): 2–4 страницы, абзацы, цифры, таблицы. Без внешних файлов.
 - Фикстуры DOCX/EPUB — либо генерируются в тесте, либо `tests/fixtures/` (маленький набор, версионируемый).
 
 ### 8.3. CI
-GitHub Actions (образцы референса):
-- `fmt` + `clippy` + `cargo test` на `ubuntu-latest` и `windows-latest` (Windows — цель заказчика).
-- Отдельный джоб `web` (typecheck + vitest + build:ui), как в референсе.
-- Секция smoke: `docforge convert` на синтетическом PDF → проверка выхода.
+GitHub Actions:
+- `cargo fmt --all --check`, strict Clippy и `cargo test --workspace --locked` на `ubuntu-latest` и `windows-latest`; отдельно проверяется `docforge-cli --help`.
+- Отдельный Node/npm web build не требуется: HTML/CSS/JS вшиваются compile-time, их маршруты покрывает server acceptance suite.
+- Ubuntu acceptance устанавливает optional OCR/fonts/LibreOffice для проверки PDF → OCR/searchable PDF/DOCX; внешние инструменты не устанавливаются приложением.
 
 ## 9. Этапы и milestones
 
@@ -264,14 +263,15 @@ GitHub Actions (образцы референса):
 
 ### Этап 5 — Web UI + Editor (≈ 3–4 недели)
 - `axum`-сервер: `/api/system`, `/api/state`, `/api/uploads`, `/api/jobs`, `/api/documents`, SSE, встроенная SPA.
-- SPA: Convert / Digitize / Compare / Editor / Jobs/Settings (hash-роутинг, токен, поллинг задач).
-- Editor: правка текста блоков, автосохранение, экспорт DOCX/PDF, версионирование (копия файла).
-- CLI `docforge ui` и `docforge edit <file>`.
+- SPA: Convert / Digitize / Compare / Editor / Jobs/Settings (hash-роутинг, token → HttpOnly cookie, polling + SSE).
+- Editor: правка текста блоков, автосохранение, экспорт DOCX/EPUB/PDF и JSON snapshot-ревизии до каждой правки.
+- CLI `docforge ui` и `docforge edit <file>`; локальное хранилище на диске, bind только `127.0.0.1`, без Node/npm build.
+- **Статус реализации**: код API/jobs/UI/CLI и HTTP acceptance tests внесён в Stage 5 ветку. Synthetic HTTP test проходит сценарий PDF → upload → DOCX job/download → editor patch/revision → DOCX export/download. CI run [50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153) подтвердил `cargo fmt --all --check`, strict Clippy, полный `cargo test --workspace --locked` и CLI help на Ubuntu/Windows; на Ubuntu также прошёл обязательный OCR e2e. PR #7 открыт; ручная браузерная приёмка остаётся отдельным шагом.
 - **Приёмка**: полный сценарий в браузере: загрузить PDF → конвертировать → посмотреть job → открыть editor → изменить абзац → экспортировать DOCX.
 
 ### Этап 6 — Тесты/CI/качество (≈ 1 неделя)
 - e2e smoke (gen PDF → convert → epubcheck/docx open).
-- CI: fmt/clippy/test на ubuntu + windows; web typecheck/vitest/build.
+- CI: fmt/strict Clippy/workspace tests на Ubuntu + Windows; обязательного Node/npm web build нет.
 - `README` проекта + гайд по установке/сборке.
 - **Приёмка**: CI зелёный на обоих ОС; `docforge --help` + `docforge convert --help` документирован.
 
@@ -290,7 +290,7 @@ GitHub Actions (образцы референса):
 
 Открытые вопросы (решаются в этапе 1–2, не заблокированы планом):
 1. `lopdf` vs `pdfium-render` для searchable PDF: писать растр+невидимый текст через lopdf vs через mupdf — решить при этапе 3.
-2. Встраивание SPA: `rust-embed` (один бинарник) vs HTTP-заглушка + отдельные файлы — выбрать в этапе 5, по умолчанию `rust-embed`.
+2. Встраивание SPA выбрано: `include_str!` для статических assets внутри `docforge-server`; отдельный Node/npm build не нужен.
 3. `pdfium-render` версия и бинарный источник (download vs system) — зафиксировать в этапе 1.
 
 ## 11. Что **не** входит в этот этап
