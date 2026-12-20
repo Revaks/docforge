@@ -350,12 +350,10 @@ impl DataStore {
     fn load_token(&self) -> io::Result<String> {
         let path = self.token_file();
         match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "authentication token must not be a symbolic link",
-                ));
-            }
+            Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "authentication token must not be a symbolic link",
+            )),
             Ok(_) => {
                 let token = fs::read_to_string(&path)?.trim().to_string();
                 if token.len() != TOKEN_BYTES * 2
@@ -539,7 +537,7 @@ impl AppState {
             .values()
             .cloned()
             .collect::<Vec<_>>();
-        documents.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        documents.sort_by_key(|document| std::cmp::Reverse(document.created_at));
         documents
     }
 
@@ -567,7 +565,7 @@ impl AppState {
             .values()
             .cloned()
             .collect::<Vec<_>>();
-        uploads.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        uploads.sort_by_key(|upload| std::cmp::Reverse(upload.created_at));
         uploads
     }
 
@@ -597,7 +595,7 @@ impl AppState {
             .values()
             .cloned()
             .collect::<Vec<_>>();
-        jobs.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        jobs.sort_by_key(|job| std::cmp::Reverse(job.created_at));
         jobs
     }
 

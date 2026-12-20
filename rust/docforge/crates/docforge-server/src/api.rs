@@ -248,7 +248,7 @@ fn executable_available(program: &str) -> bool {
         .map(str::to_string)
         .collect::<Vec<_>>();
     #[cfg(not(windows))]
-    let extensions = vec![String::new()];
+    let extensions = [String::new()];
 
     std::env::split_paths(&path).any(|directory| {
         extensions.iter().any(|extension| {
