@@ -6,7 +6,7 @@
 
 | Путь | Что внутри |
 |---|---|
-| `rust/docforge/` | **Основной проект по брифу** — standalone Rust Cargo workspace: `docforge-core`, `docforge-cli`, локальный `docforge-server`, `Cargo.lock`, CI workflow. Этапы 1–4 реализованы; текущая ветка содержит Stage 5 API/jobs/SSE, встроенную SPA/editor и CLI `ui`/`edit` (Rust CI ещё ожидается). |
+| `rust/docforge/` | **Основной проект по брифу** — standalone Rust Cargo workspace: `docforge-core`, `docforge-cli`, локальный `docforge-server`, `Cargo.lock`, CI workflow. Этапы 1–4 реализованы; текущая ветка содержит Stage 5 API/jobs/SSE, встроенную SPA/editor и CLI `ui`/`edit`. Stage 5 Rust CI прошёл на Ubuntu/Windows; браузерная приёмка ещё впереди (PR #7). |
 | `nextjs-prototype/` | Полный исходный код последнего TS/Next.js-прототипа Astra (все 4 функции: конвертация, оцифровка, сравнение, редактор, задачи). Не по брифу (Next.js + PostgreSQL), но полезен как справочник алгоритмов и UX. `npm run build` и `tsc --noEmit` проходят. |
 | `materials/` | `PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`, `README.md`, `TRANSFER_NOTES.md`, `research/`, `source/pdf2epub-ai/` (референсный репозиторий). |
 | `reference/old-web-viewer/` | Старый React-просмотрщик PDF из первого архива Astra (не подключён к текущему `docforge-server`). |
@@ -44,7 +44,7 @@ npm run dev                   # http://127.0.0.1:3000
 ## Что дальше
 
 Коротко: продолжать **Rust-версию по `materials/IMPLEMENTATION_PLAN.md`**.
-Stage 5 changes сейчас ожидают fmt/strict Clippy/tests CI на Ubuntu и Windows и
-браузерной приёмки; затем завершить расширенную Stage 6 проверку. Не переносить
-основную реализацию на Next.js-прототип. Подробности — в `docs/NEXT_STEPS.md` и
-`docs/RUST_STATUS.md`.
+Stage 5 Rust CI прошёл fmt, strict Clippy, полный workspace tests и CLI help на
+Ubuntu и Windows (CI run 50613015153); остаются ручная браузерная приёмка и
+расширенная Stage 6 проверка. Не переносить основную реализацию на Next.js-
+прототип. Подробности — в `docs/NEXT_STEPS.md` и `docs/RUST_STATUS.md`.
