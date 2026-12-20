@@ -1,8 +1,19 @@
 # DocForge (Rust) — текущее состояние
 
-Обновлено: 2026-12-18.
+Обновлено: 2026-12-20 (релиз v0.1.0).
 
 ## Краткий статус
+
+## Релиз v0.1.0
+
+Все этапы 1–6 реализованы и смержены в `main`; 20.12.2026 выпущен релиз
+[v0.1.0](https://github.com/Revaks/docforge/releases) с Linux/Windows бинарниками
+и MSI-установщиком для Windows. Ручная браузерная регрессия Stage 6 пройдена:
+заголовок документа берётся из исходного имени файла (`browser-smoke`, а не
+`source`), выбранный файл и значения полей переживают polling/SSE, загрузка
+после ожидания работает. Остаются рекомендованные ручные проверки на реальных
+PDF/DOCX/сканах в Word/LibreOffice.
+
 
 - Этап 1: workspace, единая модель, PDFium-ingest и CLI/server skeleton.
 - Этап 2: PDF с текстовым слоем → `DocumentSpec` → EPUB/DOCX; DOCX reader/writer,
@@ -26,8 +37,9 @@
   polling/SSE. Добавлены точечные обновления UI, сохранение title для upload,
   `docforge edit` и OCR, HTTP-проверки searchable PDF/DOCX downloads и edit import;
   действующее HTTP compare-покрытие дополнено проверкой различающихся title-based
-  имён и скачивания JSON/HTML. PR #9 открыт; [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804)
-  прошёл на Ubuntu и Windows, включая обязательный Linux OCR e2e.
+  имён и скачивания JSON/HTML. PR #9 смержен в `main` (`3a190e0`); [CI run 50634355988](https://github.com/Revaks/docforge/actions/runs/50634355988)
+  прошёл на Ubuntu и Windows, включая обязательный Linux OCR e2e; локально
+  87 тестов зелёные.
 
 ## Этап 3 — OCR / `digitize`
 

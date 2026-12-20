@@ -4,6 +4,20 @@ Standalone Cargo workspace для проекта DocForge (рабочее наз
 полный план — в `../../materials/` (`PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`).
 Скрытых сетевых вызовов для обработки пользовательских документов нет.
 
+## Установка
+
+Готовые сборки публикуются в [GitHub Releases](https://github.com/Revaks/docforge/releases):
+Windows x64 MSI (`DocForge-0.1.0-x64.msi`), portable Windows ZIP и Linux
+x86_64 tar.gz. MSI устанавливает `docforge.exe` в `Program Files\DocForge` и
+добавляет каталог в системный `PATH`.
+
+Сборка из исходников:
+
+```sh
+cargo build --release --locked -p docforge-cli
+./target/release/docforge --help
+```
+
 ## Состав
 
 - `crates/docforge-core` — `DocumentSpec`, PDF-ingest через PDFium, извлечение

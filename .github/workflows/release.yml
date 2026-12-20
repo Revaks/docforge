@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/docforge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release --locked -p docforge-cli
+      - name: Smoke test binary
+        run: |
+          ./target/release/docforge --version
+          ./target/release/docforge --help > /dev/null
+      - name: Package Linux archive
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          stage=$(mktemp -d)
+          cp target/release/docforge "$stage/docforge"
+          cp README.md "$stage/README.md"
+          chmod +x "$stage/docforge"
+          tar -C "$stage" -czf "docforge-${version}-x86_64-unknown-linux-gnu.tar.gz" docforge README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: rust/docforge/docforge-*-x86_64-unknown-linux-gnu.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust/docforge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release --locked -p docforge-cli
+      - name: Smoke test binary
+        run: |
+          .\target\release\docforge.exe --version
+          .\target\release\docforge.exe --help | Out-Null
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $stage = Join-Path $env:RUNNER_TEMP "docforge-win"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target\release\docforge.exe $stage
+          Copy-Item README.md (Join-Path $stage "README.md")
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath "docforge-${version}-x86_64-pc-windows-msvc.zip" -Force
+      - name: Build MSI installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $stage = Join-Path $env:RUNNER_TEMP "docforge-msi"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target\release\docforge.exe $stage
+          Copy-Item README.md (Join-Path $stage "README.md")
+
+          $candle = Get-Command candle.exe -ErrorAction SilentlyContinue
+          if (-not $candle) {
+            Write-Host "Installing WiX Toolset..."
+            choco install wixtoolset --no-progress -y
+            $found = Get-ChildItem "C:\Program Files (x86)" -Filter candle.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { throw "candle.exe not found after WiX Toolset installation" }
+            $wixbin = $found.DirectoryName
+          } else {
+            $wixbin = Split-Path $candle.Source -Parent
+          }
+          Write-Host "Using WiX from $wixbin"
+
+          & (Join-Path $wixbin "candle.exe") -nologo -arch x64 "-dVersion=$version" "-dBinDir=$stage" -out "docforge.wixobj" "..\..\packaging\windows\docforge.wxs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $wixbin "light.exe") -nologo -out "DocForge-${version}-x64.msi" "docforge.wixobj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "DocForge-${version}-x64.msi")) { throw "MSI was not produced" }
+          Get-Item "DocForge-${version}-x64.msi" | Select-Object Name, Length
+      - name: Verify MSI installs and uninstalls silently
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $msi = (Resolve-Path "DocForge-${version}-x64.msi").Path
+          $log = Join-Path $env:RUNNER_TEMP "msi-install.log"
+          $install = Start-Process msiexec.exe -ArgumentList @("/i", "`"$msi`"", "/qn", "/norestart", "/l*v", "`"$log`"") -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 120 }
+            throw "MSI install failed with exit code $($install.ExitCode)"
+          }
+          $installed = "C:\Program Files\DocForge\docforge.exe"
+          if (-not (Test-Path $installed)) { throw "Installed binary not found at $installed" }
+          & $installed --version
+          if ($LASTEXITCODE -ne 0) { throw "Installed docforge.exe --version failed" }
+          $uninstall = Start-Process msiexec.exe -ArgumentList @("/x", "`"$msi`"", "/qn", "/norestart") -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "MSI uninstall failed with exit code $($uninstall.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            rust/docforge/docforge-*-x86_64-pc-windows-msvc.zip
+            rust/docforge/DocForge-*-x64.msi
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: List release assets
+        run: ls -lh dist
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

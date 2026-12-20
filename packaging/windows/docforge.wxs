@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="DocForge"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="DocForge"
+           UpgradeCode="31312fd2-70ea-4198-8014-5c65a32d2aab">
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Platform="x64" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of DocForge is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Feature Id="ProductFeature" Title="DocForge" Level="1">
+      <ComponentRef Id="MainBinary" />
+      <ComponentRef Id="ReadmeFile" />
+    </Feature>
+  </Product>
+
+  <Fragment>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="DocForge" />
+      </Directory>
+    </Directory>
+  </Fragment>
+
+  <Fragment>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainBinary" Guid="*">
+        <File Id="DocForgeExe"
+              Name="docforge.exe"
+              Source="$(var.BinDir)\docforge.exe"
+              KeyPath="yes" />
+        <Environment Id="PathEntry"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+      </Component>
+      <Component Id="ReadmeFile" Guid="*">
+        <File Id="ReadmeMd"
+              Name="README.md"
+              Source="$(var.BinDir)\README.md"
+              KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

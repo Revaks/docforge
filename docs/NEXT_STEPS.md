@@ -1,5 +1,8 @@
 # DocForge (Rust) — дальнейшие шаги
 
+> Статус: релиз v0.1.0 (2026-12-20) опубликован. Основная разработка этапов 1–6
+> завершена, CI зелёный; внизу — только оставшиеся ручные проверки.
+
 ## Текущий ориентир
 
 Продолжать строго по `materials/IMPLEMENTATION_PLAN.md`. Продукт остаётся
@@ -31,16 +34,16 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   HTTP tests проверяют guarded digitize downloads и успешный editor import.
   Compare HTTP уже проверял job/diff/page similarity и наличие двух reports; теперь
   дополнительно проверяются различающиеся title-based имена и скачивание JSON/HTML.
-  Stage 6 PR #9 открыт; [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804)
-  прошёл на Ubuntu/Windows, включая обязательный Linux OCR e2e.
+  Stage 6 PR #9 смержен в `main` (`3a190e0`); [CI run 50634355988](https://github.com/Revaks/docforge/actions/runs/50634355988)
+  прошёл на Ubuntu/Windows, включая обязательный Linux OCR e2e. Browser regression
+  после исправлений пройдена вручную (title из имени файла, сохранение file input
+  и значений форм при polling/SSE).
 
 ## Ближайшие действия
 
-1. После Stage 6 изменений повторить browser regression: выбрать файл, ждать более
-   6 секунд в покое и во время активной задачи, затем загрузить; проверить, что
-   язык, selects/checkboxes и введённые Settings остаются на месте. Основные Stage 5
-   потоки пользователь уже принял; этот точечный сценарий после исправления ещё
-   нужно повторить вручную.
+1. При необходимости повторить browser regression на другом ПК/браузере;
+   основной сценарий «выбрать файл → ждать polling → Upload» и title из имени
+   файла уже проверены 20.12.2026.
 2. Проверить реальные PDF/DOCX и сканы в Word и LibreOffice — форматирование,
    searchable PDF, DOCX roundtrip и экспорт. Автотесты на синтетических файлах не
    заменяют interoperability acceptance.
