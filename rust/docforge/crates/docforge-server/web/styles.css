@@ -275,3 +275,11 @@ progress::-moz-progress-bar { border-radius: 99px; background: var(--teal); }
   .topbar-context, .breadcrumb-sep { display: none; }
   .avatar { width: 29px; height: 29px; }
 }
+
+.lang-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid #d7e2e8; border-radius: 99px; background: #eef4f6; }
+.lang-switch button { border: 0; padding: 5px 7px; border-radius: 99px; color: #537584; background: transparent; font: inherit; font-size: 10px; font-weight: 750; letter-spacing: .03em; cursor: pointer; transition: .16s ease; }
+.lang-switch button:hover:not(.active) { background: #e0ecef; color: #1c3b46; }
+.lang-switch button.active { background: #1f6f64; color: #fff; }
+.lang-switch button:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.login-panel { position: relative; }
+.login-language { position: absolute; top: 18px; right: 20px; z-index: 2; }

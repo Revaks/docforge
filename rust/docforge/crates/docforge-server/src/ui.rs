@@ -3,6 +3,7 @@ use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
+const I18N_JS: &str = include_str!("../web/i18n.js");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLES_CSS: &str = include_str!("../web/styles.css");
 
@@ -27,6 +28,10 @@ pub(crate) async fn index() -> Response {
         HeaderValue::from_static("nosniff"),
     );
     response
+}
+
+pub(crate) async fn i18n_js() -> Response {
+    static_asset("text/javascript; charset=utf-8", I18N_JS)
 }
 
 pub(crate) async fn app_js() -> Response {
