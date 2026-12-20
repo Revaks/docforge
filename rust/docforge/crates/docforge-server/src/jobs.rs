@@ -13,9 +13,7 @@ use image::DynamicImage;
 use serde_json::{json, Value};
 use tokio::task;
 
-use crate::state::{
-    now_ms, random_id, AppState, DocumentRecord, JobFile, JobRecord, UploadRecord,
-};
+use crate::state::{now_ms, random_id, AppState, DocumentRecord, JobFile, JobRecord, UploadRecord};
 
 const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 const PAGE_LIMIT: usize = 300;
@@ -122,9 +120,7 @@ async fn run_job(state: AppState, id: String, task: JobTask) -> Result<(), Strin
             language,
             dpi,
         } => run_digitize(state, id, upload_id, language, dpi).await,
-        JobTask::Compare { a_id, b_id, pages } => {
-            run_compare(state, id, a_id, b_id, pages).await
-        }
+        JobTask::Compare { a_id, b_id, pages } => run_compare(state, id, a_id, b_id, pages).await,
     }
 }
 
@@ -175,7 +171,13 @@ async fn run_convert(
         .map_err(|error| format!("export worker failed: {error}"))??;
 
     update_stage(&state, &job_id, "running", "saving export", 85).await?;
-    let file = store_output(&state, &job_id, &generated.name, generated.bytes, &generated.mime)?;
+    let file = store_output(
+        &state,
+        &job_id,
+        &generated.name,
+        generated.bytes,
+        &generated.mime,
+    )?;
     let output = json!({ "files": [file] });
     finish_job(&state, &job_id, vec![file], output).await
 }
@@ -267,7 +269,14 @@ async fn run_digitize(
     .await
     .map_err(|error| format!("OCR worker failed: {error}"))??;
 
-    update_stage(&state, &job_id, "running", "saving searchable PDF and DOCX", 75).await?;
+    update_stage(
+        &state,
+        &job_id,
+        "running",
+        "saving searchable PDF and DOCX",
+        75,
+    )
+    .await?;
     let base = slug(&spec.title);
     let pdf_name = format!("{base}-searchable.pdf");
     let docx_name = format!("{base}.docx");
@@ -368,7 +377,10 @@ async fn run_compare(
             .as_ref()
             .map(|comparison| comparison.page_counts),
     };
-    let json_bytes = report.to_json().map_err(|error| error.to_string())?.into_bytes();
+    let json_bytes = report
+        .to_json()
+        .map_err(|error| error.to_string())?
+        .into_bytes();
     let html_bytes = report.to_html().into_bytes();
     let base = format!("{}-vs-{}", slug(&a.title), slug(&b.title));
     let json_file = store_output(
@@ -481,7 +493,11 @@ fn load_document_pages(
                 fs::write(&pdf_path, pdf).map_err(|error| error.to_string())?;
                 return render_pdf_pages(&pdf_path);
             }
-            _ => return Ok(vec![load_raster_page(&path).map_err(|error| error.to_string())?]),
+            _ => {
+                return Ok(vec![
+                    load_raster_page(&path).map_err(|error| error.to_string())?
+                ])
+            }
         }
     }
 
@@ -502,12 +518,13 @@ fn load_document_pages(
 fn render_pdf_pages(path: &Path) -> Result<Vec<DynamicImage>, String> {
     let count = page_count(path).map_err(|error| error.to_string())?;
     if count > PAGE_LIMIT {
-        return Err(format!("page comparison is limited to {PAGE_LIMIT} pages per document"));
+        return Err(format!(
+            "page comparison is limited to {PAGE_LIMIT} pages per document"
+        ));
     }
     (0..count)
         .map(|index| {
-            render_page(path, index, COMPARE_PAGE_RENDER_WIDTH)
-                .map_err(|error| error.to_string())
+            render_page(path, index, COMPARE_PAGE_RENDER_WIDTH).map_err(|error| error.to_string())
         })
         .collect()
 }
@@ -537,9 +554,8 @@ fn convert_docx_to_pdf(docx_bytes: &[u8], work_dir: &Path) -> Result<Vec<u8>, St
         .stderr(Stdio::null());
     run_external(&mut command, EXTERNAL_TOOL_TIMEOUT)?;
 
-    fs::read(output_dir.join("document.pdf")).map_err(|error| {
-        format!("LibreOffice did not produce a PDF output: {error}")
-    })
+    fs::read(output_dir.join("document.pdf"))
+        .map_err(|error| format!("LibreOffice did not produce a PDF output: {error}"))
 }
 
 fn run_external(command: &mut Command, timeout: Duration) -> Result<(), String> {

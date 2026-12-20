@@ -137,7 +137,10 @@ impl DataStore {
                 || *component == "."
                 || *component == ".."
                 || Path::new(component).components().count() != 1
-                || !matches!(Path::new(component).components().next(), Some(Component::Normal(_)))
+                || !matches!(
+                    Path::new(component).components().next(),
+                    Some(Component::Normal(_))
+                )
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -182,7 +185,11 @@ impl DataStore {
                 "unsupported stored upload extension",
             ));
         }
-        self.path(&["uploads", &upload.id, &format!("source.{}", upload.extension)])
+        self.path(&[
+            "uploads",
+            &upload.id,
+            &format!("source.{}", upload.extension),
+        ])
     }
 
     pub(crate) fn upload_meta(&self, id: &str) -> io::Result<PathBuf> {
@@ -211,7 +218,11 @@ impl DataStore {
         self.path(&["jobs", id, "files", file_name])
     }
 
-    pub(crate) fn revision_file(&self, document_id: &str, revision_id: &str) -> io::Result<PathBuf> {
+    pub(crate) fn revision_file(
+        &self,
+        document_id: &str,
+        revision_id: &str,
+    ) -> io::Result<PathBuf> {
         validate_id(document_id)?;
         validate_id(revision_id)?;
         self.path(&["revisions", document_id, &format!("{revision_id}.json")])
@@ -312,14 +323,20 @@ impl DataStore {
             for revision_entry in fs::read_dir(entry.path())? {
                 let revision_entry = revision_entry?;
                 if !revision_entry.file_type()?.is_file()
-                    || revision_entry.path().extension().and_then(|value| value.to_str())
+                    || revision_entry
+                        .path()
+                        .extension()
+                        .and_then(|value| value.to_str())
                         != Some("json")
                 {
                     continue;
                 }
                 let revision: RevisionRecord = read_json(&revision_entry.path())?;
                 if revision.document_id == document_id && is_valid_id(&revision.id) {
-                    revisions.entry(document_id.clone()).or_default().push(revision);
+                    revisions
+                        .entry(document_id.clone())
+                        .or_default()
+                        .push(revision);
                 }
             }
         }
@@ -365,9 +382,7 @@ impl DataStore {
                         file.sync_all()?;
                         Ok(token)
                     }
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                        self.load_token()
-                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => self.load_token(),
                     Err(error) => Err(error),
                 }
             }
@@ -387,7 +402,10 @@ impl DataStore {
             Ok(_) => {
                 let bytes = fs::read(&path)?;
                 serde_json::from_slice::<AppSettings>(&bytes).map_err(|error| {
-                    io::Error::new(io::ErrorKind::InvalidData, format!("invalid settings: {error}"))
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid settings: {error}"),
+                    )
                 })?
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => AppSettings::default(),
@@ -427,7 +445,10 @@ impl DataStore {
         })?;
         fs::create_dir_all(parent)?;
         let temp = parent.join(format!(".tmp-{}", random_hex(12)?));
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
         if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
             let _ = fs::remove_file(&temp);
             return Err(error);
@@ -509,7 +530,14 @@ impl AppState {
     }
 
     pub(crate) async fn documents(&self) -> Vec<DocumentRecord> {
-        let mut documents = self.inner.documents.read().await.values().cloned().collect::<Vec<_>>();
+        let mut documents = self
+            .inner
+            .documents
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         documents.sort_by(|left, right| right.created_at.cmp(&left.created_at));
         documents
     }
@@ -530,7 +558,14 @@ impl AppState {
     }
 
     pub(crate) async fn uploads(&self) -> Vec<UploadRecord> {
-        let mut uploads = self.inner.uploads.read().await.values().cloned().collect::<Vec<_>>();
+        let mut uploads = self
+            .inner
+            .uploads
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         uploads.sort_by(|left, right| right.created_at.cmp(&left.created_at));
         uploads
     }
@@ -553,7 +588,14 @@ impl AppState {
     }
 
     pub(crate) async fn jobs(&self) -> Vec<JobRecord> {
-        let mut jobs = self.inner.jobs.read().await.values().cloned().collect::<Vec<_>>();
+        let mut jobs = self
+            .inner
+            .jobs
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         jobs.sort_by(|left, right| right.created_at.cmp(&left.created_at));
         jobs
     }
@@ -561,8 +603,14 @@ impl AppState {
     pub(crate) async fn create_job(&self, job: JobRecord) -> io::Result<()> {
         let directory = self.inner.store.job_dir(&job.id)?;
         fs::create_dir_all(directory.join("files"))?;
-        self.inner.store.write_json(&self.inner.store.job_file(&job.id)?, &job)?;
-        self.inner.jobs.write().await.insert(job.id.clone(), job.clone());
+        self.inner
+            .store
+            .write_json(&self.inner.store.job_file(&job.id)?, &job)?;
+        self.inner
+            .jobs
+            .write()
+            .await
+            .insert(job.id.clone(), job.clone());
         self.inner
             .cancellations
             .lock()
@@ -764,13 +812,19 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "JSON file has no parent directory")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "JSON file has no parent directory",
+        )
     })?;
     fs::create_dir_all(parent)?;
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
     let temp = parent.join(format!(".tmp-{}", random_hex(12)?));
-    let mut file: File = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let mut file: File = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
         let _ = fs::remove_file(&temp);
         return Err(error);

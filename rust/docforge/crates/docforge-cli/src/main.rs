@@ -1037,7 +1037,7 @@ async fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
-        },
+        }
     }
 }
 

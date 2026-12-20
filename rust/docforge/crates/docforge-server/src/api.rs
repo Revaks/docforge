@@ -38,10 +38,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/documents", get(list_documents))
         .route("/documents/{id}", get(get_document).patch(patch_document))
         .route("/documents/{id}/revisions", get(list_revisions))
-        .route(
-            "/documents/{id}/revisions/{revision_id}",
-            get(get_revision),
-        )
+        .route("/documents/{id}/revisions/{revision_id}", get(get_revision))
         .route("/documents/{id}/export", post(export_document))
         .route("/jobs", get(list_jobs).post(create_job))
         .route("/jobs/{id}", get(get_job))
@@ -49,10 +46,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/jobs/{id}/result", get(job_result))
         .route("/jobs/{id}/download", get(download_job_file))
         .route("/jobs/{id}/events", get(job_events))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_auth,
-        ));
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     let public = Router::new().route("/session", post(create_session));
 
     Router::new()
@@ -309,7 +303,11 @@ async fn app_state(State(state): State<AppState>) -> Json<AppStateResponse> {
     Json(AppStateResponse {
         version: crate::VERSION,
         settings: state.settings().await,
-        documents: documents.iter().take(8).map(DocumentSummary::from).collect(),
+        documents: documents
+            .iter()
+            .take(8)
+            .map(DocumentSummary::from)
+            .collect(),
         jobs: jobs.into_iter().take(8).collect(),
     })
 }
@@ -327,10 +325,7 @@ struct UpdateSettingsRequest {
 }
 
 fn validate_language(language: &str) -> ApiResult<()> {
-    if language.trim().is_empty()
-        || language.len() > 64
-        || language.chars().any(char::is_control)
-    {
+    if language.trim().is_empty() || language.len() > 64 || language.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
             "language must be a short non-empty string without control characters",
         ));
@@ -636,7 +631,11 @@ pub(crate) async fn import_local_file(state: &AppState, path: &Path) -> Result<S
     Ok(document.id)
 }
 
-fn parse_uploaded_document(path: &Path, extension: &str, language: &str) -> Result<DocumentSpec, String> {
+fn parse_uploaded_document(
+    path: &Path,
+    extension: &str,
+    language: &str,
+) -> Result<DocumentSpec, String> {
     match extension {
         "pdf" => docforge_core::extract_pdf(path, language).map_err(|error| error.to_string()),
         "docx" => docforge_core::read_docx(path, language).map_err(|error| error.to_string()),
@@ -663,7 +662,11 @@ fn parse_uploaded_document(path: &Path, extension: &str, language: &str) -> Resu
 
 fn multipart_boundary(content_type: &str) -> Option<String> {
     let mut pieces = content_type.split(';');
-    if !pieces.next()?.trim().eq_ignore_ascii_case("multipart/form-data") {
+    if !pieces
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
         return None;
     }
     let boundary = pieces.find_map(|piece| {
@@ -712,7 +715,10 @@ fn parse_multipart(body: &[u8], boundary: &str) -> ApiResult<UploadPart> {
             .ok_or_else(|| ApiError::bad_request("multipart part is unterminated"))?;
         let disposition = headers
             .lines()
-            .find(|line| line.to_ascii_lowercase().starts_with("content-disposition:"))
+            .find(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("content-disposition:")
+            })
             .ok_or_else(|| ApiError::bad_request("multipart part has no Content-Disposition"))?;
         let (field_name, filename) = parse_disposition(disposition);
         let data = &body[data_start..data_end];
@@ -762,7 +768,9 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn safe_display_name(input: &str) -> String {
@@ -878,7 +886,9 @@ async fn patch_document(
     }
     if let Some(title) = body.title {
         if title.len() > 512 || title.chars().any(char::is_control) {
-            return Err(ApiError::bad_request("title is too large or contains control characters"));
+            return Err(ApiError::bad_request(
+                "title is too large or contains control characters",
+            ));
         }
         let title = title.trim().to_string();
         if title.is_empty() {
@@ -958,7 +968,9 @@ async fn list_revisions(
             edits_count: revision.edits_count,
         })
         .collect::<Vec<_>>();
-    Ok(Json(json!({ "count": summaries.len(), "revisions": summaries })))
+    Ok(Json(
+        json!({ "count": summaries.len(), "revisions": summaries }),
+    ))
 }
 
 async fn get_revision(
@@ -1090,7 +1102,11 @@ async fn create_job(
                 pages: body.pages.unwrap_or(false),
             }
         }
-        _ => return Err(ApiError::bad_request("kind must be convert, digitize or compare")),
+        _ => {
+            return Err(ApiError::bad_request(
+                "kind must be convert, digitize or compare",
+            ))
+        }
     };
 
     let job = jobs::enqueue(state, task)
@@ -1160,10 +1176,7 @@ async fn download_job_file(
         .await
         .ok_or_else(|| ApiError::not_found("job not found"))?;
     let Some(file) = job.files.iter().find(|file| {
-        query
-            .file
-            .as_deref()
-            .is_some_and(|name| file.name == name)
+        query.file.as_deref().is_some_and(|name| file.name == name)
             || query.format.as_deref().is_some_and(|format| {
                 Path::new(&file.name)
                     .extension()
@@ -1239,5 +1252,8 @@ async fn job_events(
 
 fn job_event(job: &JobRecord) -> Event {
     let data = serde_json::to_string(job).unwrap_or_else(|_| "{}".to_string());
-    Event::default().event("job").id(job.updated_at.to_string()).data(data)
+    Event::default()
+        .event("job")
+        .id(job.updated_at.to_string())
+        .data(data)
 }

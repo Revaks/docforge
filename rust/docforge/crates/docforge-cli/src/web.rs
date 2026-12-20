@@ -10,7 +10,10 @@ pub(crate) async fn run_edit(
     requested_data_dir: Option<PathBuf>,
 ) -> ExitCode {
     if !path.is_file() {
-        eprintln!("Ошибка: файл не найден или не является обычным файлом: {}", path.display());
+        eprintln!(
+            "Ошибка: файл не найден или не является обычным файлом: {}",
+            path.display()
+        );
         return ExitCode::from(3);
     }
     let extension = path
@@ -22,7 +25,10 @@ pub(crate) async fn run_edit(
         extension.as_str(),
         "pdf" | "docx" | "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp"
     ) {
-        eprintln!("Ошибка: неподдерживаемый формат редактора: {}", path.display());
+        eprintln!(
+            "Ошибка: неподдерживаемый формат редактора: {}",
+            path.display()
+        );
         return ExitCode::from(3);
     }
 

@@ -175,11 +175,7 @@ mod tests {
             loop {
                 let response = send(
                     app,
-                    authorized_request(
-                        "GET",
-                        &format!("/api/jobs/{job_id}"),
-                        token,
-                    ),
+                    authorized_request("GET", &format!("/api/jobs/{job_id}"), token),
                 )
                 .await;
                 let body = json_body(response).await;
@@ -227,9 +223,7 @@ mod tests {
                 .get(header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.starts_with("text/html")));
-            assert!(response
-                .headers()
-                .contains_key("content-security-policy"));
+            assert!(response.headers().contains_key("content-security-policy"));
         }
 
         let script = send(
@@ -268,7 +262,11 @@ mod tests {
         let token = state.auth_token().to_string();
         let app = router_with_state(state.clone());
 
-        let unauthorized = send(&app, authorized_request("GET", "/api/system", "wrong-token")).await;
+        let unauthorized = send(
+            &app,
+            authorized_request("GET", "/api/system", "wrong-token"),
+        )
+        .await;
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
         let session = send(
@@ -401,11 +399,7 @@ mod tests {
             .is_some_and(|name| name.ends_with(".docx")));
         let events = send(
             &app,
-            authorized_request(
-                "GET",
-                &format!("/api/jobs/{conversion_id}/events"),
-                &token,
-            ),
+            authorized_request("GET", &format!("/api/jobs/{conversion_id}/events"), &token),
         )
         .await;
         assert_eq!(events.status(), StatusCode::OK);
@@ -433,11 +427,7 @@ mod tests {
 
         let document_response = send(
             &app,
-            authorized_request(
-                "GET",
-                &format!("/api/documents/{document_id}"),
-                &token,
-            ),
+            authorized_request("GET", &format!("/api/documents/{document_id}"), &token),
         )
         .await;
         let document_json = json_body(document_response).await;
