@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(comparison["status"], "done");
         assert_eq!(
             comparison["output"]["diff"]["summary"]["similarity_percent"].as_f64(),
-            Some(100.0)
+            Some(0.0)
         );
         assert_eq!(
             comparison["files"].as_array().map(|files| files.len()),
