@@ -1,12 +1,12 @@
 # DocForge — полный пакет исходников и материалов
 
-Дата сборки: 2026-12-19.
+Дата сборки: 2026-12-18.
 
 ## Состав
 
 | Путь | Что внутри |
 |---|---|
-| `rust/docforge/` | **Основной проект по брифу** — Cargo workspace: `docforge-core`, `docforge-cli`, `docforge-server`, `Cargo.lock`, CI workflow. Этап 2 начат: извлечение текстового слоя PDF → `DocumentSpec`, CLI `inspect`, PDF → EPUB 3. DOCX, PDF-запись и OCR ещё впереди. |
+| `rust/docforge/` | **Основной проект по брифу** — standalone Rust Cargo workspace: `docforge-core`, `docforge-cli`, локальный `docforge-server`, `Cargo.lock`, CI workflow. Этапы 1–4 реализованы; текущая ветка содержит Stage 5 API/jobs/SSE, встроенную SPA/editor и CLI `ui`/`edit` (Rust CI ещё ожидается). |
 | `nextjs-prototype/` | Полный исходный код последнего TS/Next.js-прототипа Astra (все 4 функции: конвертация, оцифровка, сравнение, редактор, задачи). Не по брифу (Next.js + PostgreSQL), но полезен как справочник алгоритмов и UX. `npm run build` и `tsc --noEmit` проходят. |
 | `materials/` | `PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`, `README.md`, `TRANSFER_NOTES.md`, `research/`, `source/pdf2epub-ai/` (референсный репозиторий). |
 | `reference/old-web-viewer/` | Старый React-просмотрщик PDF из первого архива Astra (не подключён к текущему `docforge-server`). |
@@ -43,7 +43,8 @@ npm run dev                   # http://127.0.0.1:3000
 
 ## Что дальше
 
-Коротко: продолжать **Rust-версию по `materials/IMPLEMENTATION_PLAN.md`**. Этап 2
-частично реализован: PDF с текстовым слоем → EPUB 3 и `inspect`; далее — DOCX
-roundtrip, более точное извлечение layout и DOCX → PDF. Подробности — в
-`docs/NEXT_STEPS.md` и `docs/RUST_STATUS.md`.
+Коротко: продолжать **Rust-версию по `materials/IMPLEMENTATION_PLAN.md`**.
+Stage 5 changes сейчас ожидают fmt/strict Clippy/tests CI на Ubuntu и Windows и
+браузерной приёмки; затем завершить расширенную Stage 6 проверку. Не переносить
+основную реализацию на Next.js-прототип. Подробности — в `docs/NEXT_STEPS.md` и
+`docs/RUST_STATUS.md`.

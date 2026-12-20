@@ -13,9 +13,10 @@ Standalone Cargo workspace для проекта DocForge (рабочее наз
   сохраняются в `.assets` без перезаписи исходников. `write_searchable_pdf`
   встраивает растровые страницы и невидимый Unicode-текст.
 - `crates/docforge-cli` — `inspect`, `convert`, `digitize`, `compare`,
-  `epub-check`; `edit` пока остаётся заглушкой. Внешние программы запускаются
-  явно, аргументы не передаются через shell.
-- `crates/docforge-server` — локальный `axum`-сервер-заглушка.
+  `epub-check`, `ui` и `edit`. Внешние программы запускаются явно, аргументы не
+  передаются через shell.
+- `crates/docforge-server` — локальный `axum`-сервер с API, SSE-задачами,
+  файловым хранилищем и встроенной build-free SPA/editor.
 - `../../.github/workflows/docforge.yml` — fmt, строгий Clippy, tests и CLI help
   на Ubuntu и Windows. Ubuntu CI устанавливает Tesseract с `eng`/`rus`, DejaVu
   Sans и LibreOffice и требует OCR/DOCX smoke tests.
@@ -42,6 +43,10 @@ docforge compare old.pdf new.pdf --json --report reports/compare.html
 docforge compare old.docx new.docx --pages
 # Изображения принимаются только в режиме сравнения страниц
 docforge compare scan-a.png scan-b.png --pages --json
+
+# Локальный веб-интерфейс и редактор файла
+docforge ui --port 8765 --data-dir ./docforge-data
+docforge edit book.pdf --port 8765 --data-dir ./docforge-data
 
 docforge epub-check book.epub
 ```
@@ -143,6 +148,32 @@ code 2; сам diff DOCX без `--pages` LibreOffice не требует. `--re
 - Searchable PDF использует изображения страниц и невидимый текстовый слой.
   TTF встраивается целиком; качество, компактность и лицензия выбранного
   системного шрифта зависят от среды.
+
+## Локальный веб-интерфейс
+
+`docforge ui` запускает встроенную статическую SPA и API только на
+`127.0.0.1`; сетевого bind на внешние интерфейсы нет. Откройте напечатанную
+локальную ссылку с access-token во фрагменте URL для входа. CLI `edit <file>`
+импортирует поддерживаемый PDF, DOCX или растр в рабочее хранилище и запускает
+редактор конкретного документа. `--port` и `--data-dir` доступны обеим командам;
+каталог также задаётся через `DOCFORGE_DATA_DIR`, язык по умолчанию —
+`DOCFORGE_LANG`.
+
+API сессии обменивает ссылочный token на HttpOnly/SameSite cookie; остальные
+API-маршруты требуют cookie или локальный auth header. Для cookie-authenticated
+запросов, меняющих данные, сервер также проверяет Origin. Документы, настройки,
+история ревизий, задачи и результаты сохраняются JSON/файлами в каталоге данных
+(по умолчанию `./docforge-data/`, игнорируется Git). Upload ограничен 64 MiB.
+Задачи конвертации, OCR и сравнения выполняются в фоне; их состояние доступно
+через API, SSE и страницу Jobs. Editor сохраняет текстовые правки с ревизиями и
+экспортирует DOCX/EPUB локально; PDF export и сравнение страниц для DOCX требуют
+установленный LibreOffice. OCR/searchable PDF требуют Tesseract, traineddata и
+подходящий TTF-шрифт. Недостающие optional-инструменты сообщаются в состоянии
+системы и ошибке задачи, автоматически они не устанавливаются.
+
+SPA встроена через `include_str!`, поэтому сборка Node/npm не нужна. Для
+проверки HTTP-приёмки используйте workspace tests и CI; ручную браузерную
+проверку реальных документов проводите отдельно.
 
 ## Проверка
 

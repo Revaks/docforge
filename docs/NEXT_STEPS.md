@@ -17,24 +17,23 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   реализованы; fmt, strict Clippy, workspace tests и обязательный Linux OCR e2e
   прошли в [CI run 50468629782](https://github.com/Revaks/docforge/actions/runs/50468629782)
   на Ubuntu/Windows. Ручная приёмка реальных сканов/PDF и DOCX остаётся открытой.
-- Этап 4 — `compare` реализован в текущей рабочей ветке; PR/финальный CI ещё
-  ожидаются. Включает bounded Myers diff, JSON/HTML отчёты, page MAD similarity,
-  PDFium и DOCX → PDF через LibreOffice.
-- Этапы 5–6: полноценный API/jobs/SPA/editor и расширенная интеграционная приёмка.
+- Этап 4 — `compare` смержен в `main` как PR #5 после успешного fmt, strict
+  Clippy, workspace tests и CLI help на Ubuntu/Windows (CI run 50474490357).
+  Реальная ручная проверка документов остаётся открытой.
+- Этап 5 реализован в текущей ветке `arena/65c0ee43-docforge`: локальный API,
+  фоновые jobs/SSE, build-free SPA/editor, ревизии/экспорт и CLI `ui`/`edit`.
+  Добавлены HTTP и CLI integration tests, но Rust validation для этих изменений
+  ещё не запускалась; у sandbox отсутствует Rust toolchain.
+- Этап 6 — cross-platform качество и расширенная интеграционная приёмка; текущий
+  приоритет — сначала подтвердить Stage 5 CI, затем проверить browser/API flow.
 
 ## Ближайшие действия
 
-1. Довести этап 4 до зелёного CI на Ubuntu/Windows: `cargo fmt --all --check`,
-   strict Clippy, весь workspace test suite и CLI `--help`; отдельно проверить,
-   что Ubuntu DOCX page comparison проходит с LibreOffice, а Windows остаётся
-   зелёным без требования `soffice`.
-2. После CI вручную проверить `compare` на реальных PDF/DOCX и сканах. Тесты
-   синтетических PDF/изображений проверяют интеграцию и метрику, но не качество
-   layout, OCR или реальные документы.
-3. Провести ранее отложенную ручную приёмку этапов 2–3 на реальных PDF/DOCX и
-   сканах в Word/LibreOffice; синтетические тесты её не заменяют.
-4. Затем продолжить этап 5: API/jobs, SPA/editor; этап 6 — расширенная
-   cross-platform интеграционная приёмка.
+1. Push current Stage 5 changes to `arena/65c0ee43-docforge` to trigger `.github/workflows/docforge.yml`; check fmt, strict Clippy, all workspace tests and CLI help on Ubuntu/Windows. Fix failures and repeat CI before opening the Stage 5 PR.
+2. Run the synthetic HTTP acceptance flow in CI: PDF upload → conversion job/download → editor patch/revision → DOCX export/download, plus auth/session cookie, SSE, settings/persistence and cancellation.
+3. Manually exercise the browser flow (`docforge ui` or `docforge edit <file>`) after a Rust build is available. Confirm hash-route restoration, token exchange, upload progress, job updates/downloads, editor autosave/revision restore and optional-tool messages.
+4. Conduct the previously deferred real-document acceptance for stages 2–4 on PDFs/DOCX/scans in Word/LibreOffice and check OCR/layout quality; synthetic tests cannot replace this.
+5. Complete Stage 6 cross-platform integration/quality acceptance after Stage 5 CI and browser review.
 
 ## Технические ограничения и установки
 

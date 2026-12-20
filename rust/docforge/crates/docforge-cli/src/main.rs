@@ -20,6 +20,8 @@ use docforge_core::{
     COMPARE_PAGE_RENDER_WIDTH,
 };
 
+mod web;
+
 const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 static TEMP_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -234,6 +236,14 @@ enum Commands {
     Edit {
         /// Исходный документ.
         file: PathBuf,
+
+        /// Порт локального HTTP-сервера.
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+
+        /// Каталог локальных данных (по умолчанию DOCFORGE_DATA_DIR или ./docforge-data).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
     },
 
     /// Запустить локальный веб-интерфейс.
@@ -241,6 +251,10 @@ enum Commands {
         /// Порт локального HTTP-сервера.
         #[arg(long, default_value_t = 8765)]
         port: u16,
+
+        /// Каталог локальных данных (по умолчанию DOCFORGE_DATA_DIR или ./docforge-data).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
     },
 
     /// Проверить EPUB через EPUBCheck.
@@ -282,11 +296,6 @@ enum PageSource {
 struct ResolvedPageSource {
     source: PageSource,
     page_count: usize,
-}
-
-fn not_implemented(command: &str) -> ExitCode {
-    eprintln!("Ошибка: команда «{command}» пока не реализована.");
-    ExitCode::FAILURE
 }
 
 fn validate_input_file(path: &Path, extension: &str) -> Result<(), ExitCode> {
@@ -1012,15 +1021,21 @@ async fn main() -> ExitCode {
             pages,
         } => run_compare(&a, &b, json, report, pages),
 
-        Commands::Edit { .. } => not_implemented("edit"),
+        Commands::Edit {
+            file,
+            port,
+            data_dir,
+        } => web::run_edit(&file, port, data_dir).await,
 
         Commands::EpubCheck { file } => run_epub_check(&file),
 
-        Commands::Ui { port } => match docforge_server::run(port).await {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("Ошибка запуска сервера: {error}");
-                ExitCode::FAILURE
+        Commands::Ui { port, data_dir } => {
+            match docforge_server::run_with_options(port, data_dir).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Ошибка запуска сервера: {error}");
+                    ExitCode::FAILURE
+                }
             }
         },
     }
@@ -1211,9 +1226,53 @@ mod tests {
     }
 
     #[test]
-    fn ui_uses_default_port() {
+    fn ui_uses_default_port_and_accepts_data_directory() {
         let cli = Cli::try_parse_from(["docforge", "ui"]).expect("parse ui command");
-        assert!(matches!(cli.command, Commands::Ui { port: 8765 }));
+        assert!(matches!(
+            cli.command,
+            Commands::Ui {
+                port: 8765,
+                data_dir: None
+            }
+        ));
+        let cli = Cli::try_parse_from([
+            "docforge",
+            "ui",
+            "--port",
+            "9001",
+            "--data-dir",
+            "local-data",
+        ])
+        .expect("parse ui options");
+        assert!(matches!(
+            cli.command,
+            Commands::Ui {
+                port: 9001,
+                data_dir: Some(path)
+            } if path == Path::new("local-data")
+        ));
+    }
+
+    #[test]
+    fn edit_accepts_file_and_server_options() {
+        let cli = Cli::try_parse_from([
+            "docforge",
+            "edit",
+            "book.pdf",
+            "--port",
+            "9002",
+            "--data-dir",
+            "local-data",
+        ])
+        .expect("parse edit command");
+        assert!(matches!(
+            cli.command,
+            Commands::Edit {
+                file,
+                port: 9002,
+                data_dir: Some(data_dir)
+            } if file == Path::new("book.pdf") && data_dir == Path::new("local-data")
+        ));
     }
 
     #[test]

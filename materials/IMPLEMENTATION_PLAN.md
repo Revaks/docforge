@@ -264,9 +264,10 @@ GitHub Actions (образцы референса):
 
 ### Этап 5 — Web UI + Editor (≈ 3–4 недели)
 - `axum`-сервер: `/api/system`, `/api/state`, `/api/uploads`, `/api/jobs`, `/api/documents`, SSE, встроенная SPA.
-- SPA: Convert / Digitize / Compare / Editor / Jobs/Settings (hash-роутинг, токен, поллинг задач).
-- Editor: правка текста блоков, автосохранение, экспорт DOCX/PDF, версионирование (копия файла).
-- CLI `docforge ui` и `docforge edit <file>`.
+- SPA: Convert / Digitize / Compare / Editor / Jobs/Settings (hash-роутинг, token → HttpOnly cookie, polling + SSE).
+- Editor: правка текста блоков, автосохранение, экспорт DOCX/EPUB/PDF и JSON snapshot-ревизии до каждой правки.
+- CLI `docforge ui` и `docforge edit <file>`; локальное хранилище на диске, bind только `127.0.0.1`, без Node/npm build.
+- **Статус реализации**: код API/jobs/UI/CLI и HTTP acceptance tests внесён в Stage 5 ветку. Тест воспроизводит synthetic PDF → upload → DOCX job/download → editor patch/revision → DOCX export/download. Rust fmt/Clippy/tests должны быть подтверждены CI; ручная браузерная приёмка остаётся отдельным шагом.
 - **Приёмка**: полный сценарий в браузере: загрузить PDF → конвертировать → посмотреть job → открыть editor → изменить абзац → экспортировать DOCX.
 
 ### Этап 6 — Тесты/CI/качество (≈ 1 неделя)
