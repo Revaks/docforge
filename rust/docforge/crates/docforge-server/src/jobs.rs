@@ -5,9 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use docforge_core::{
-    compare_documents, compare_page_images, digitize_path, page_count, render_page, write_docx,
-    write_epub, write_searchable_pdf, ComparisonReport, DocumentSpec, PageComparison, TesseractCli,
-    COMPARE_PAGE_RENDER_WIDTH,
+    compare_documents, compare_page_images, digitize_path, load_raster_page, page_count,
+    render_page, write_docx, write_epub, write_searchable_pdf, ComparisonReport, PageComparison,
+    TesseractCli, COMPARE_PAGE_RENDER_WIDTH,
 };
 use image::DynamicImage;
 use serde_json::{json, Value};

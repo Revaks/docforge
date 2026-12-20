@@ -245,13 +245,14 @@ impl DataStore {
             {
                 continue;
             }
-            let Some(id) = entry.path().file_stem().and_then(|value| value.to_str()) else {
+            let path = entry.path();
+            let Some(id) = path.file_stem().and_then(|value| value.to_str()) else {
                 continue;
             };
             if !is_valid_id(id) {
                 continue;
             }
-            let document: DocumentRecord = read_json(&entry.path())?;
+            let document: DocumentRecord = read_json(&path)?;
             if document.id == id {
                 documents.insert(id.to_string(), document);
             }
