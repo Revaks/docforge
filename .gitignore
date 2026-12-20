@@ -1,1 +1,5 @@
 /docforge-data/
+data/
+target/
+**/*.rs.bk
+/coverage/

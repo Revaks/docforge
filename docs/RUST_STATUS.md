@@ -15,13 +15,19 @@
   Ручная приёмка на реальных сканах/PDF и DOCX остаётся открытой.
 - Этап 4: `compare` прошёл fmt, strict Clippy, workspace tests и CLI help на
   Ubuntu/Windows в CI run 50474490357; PR #5 смержен в `main` на `9f69e90`.
-- Этап 5: в текущей ветке реализованы локальные API/jobs/SSE, встроенная SPA,
-  редактор с ревизиями/экспортом и CLI `ui`/`edit`. Добавлены HTTP acceptance и
-  CLI integration tests. В [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153)
-  на Ubuntu и Windows прошли `cargo fmt --all --check`, strict Clippy, полный
-  `cargo test --workspace --locked` и CLI help; на Ubuntu прошёл обязательный OCR
-  e2e. Stage 5 PR #7 открыт. Ручная браузерная приёмка не выполнялась.
-- Этап 6: расширенная cross-platform integration/quality приёмка остаётся впереди.
+- Этап 5: локальные API/jobs/SSE, встроенная SPA, редактор с ревизиями/экспортом
+  и CLI `ui`/`edit` реализованы; PR #7 смержен в `main` (`b71c425`). В [CI run
+  50613791554](https://github.com/Revaks/docforge/actions/runs/50613791554) на
+  Ubuntu и Windows прошли fmt, strict Clippy, полный workspace tests и CLI help;
+  Ubuntu прошёл обязательный OCR e2e. Пользователь сообщил о завершённой ручной
+  браузерной приёмке всех основных Stage 5 потоков.
+- Этап 6: issue #8 устраняет два дефекта, найденных этой приёмкой: технический
+  title `source` вместо stem исходного имени и полную перерисовку SPA при
+  polling/SSE. Добавлены точечные обновления UI, сохранение title для upload,
+  `docforge edit` и OCR, HTTP-проверки searchable PDF/DOCX downloads и edit import;
+  действующее HTTP compare-покрытие дополнено проверкой различающихся title-based
+  имён и скачивания JSON/HTML. PR #9 открыт; [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804)
+  прошёл на Ubuntu и Windows, включая обязательный Linux OCR e2e.
 
 ## Этап 3 — OCR / `digitize`
 
@@ -98,7 +104,7 @@
   на Ubuntu и Windows; PR #5 смержен. Реальная ручная приёмка compare на PDF/DOCX/
   сканах остаётся открытой.
 
-## Этап 5 — Web UI + editor (реализация в текущей ветке)
+## Этап 5 — Web UI + editor (реализован; PR #7 смержен)
 
 - `docforge-server` хранит uploads, `DocumentSpec`, настройки, jobs, output-файлы
   и JSON revision snapshots локально в выбранном data-dir. Идентификаторы и
@@ -115,16 +121,23 @@
   polling + SSE, text autosave, revisions и DOCX/EPUB/PDF export.
 - Сервер слушает только `127.0.0.1`. CLI `ui` поддерживает `--port`/`--data-dir`;
   `edit <file>` импортирует локальный PDF/DOCX/растр и открывает маршрут editor.
-  Локальные каталоги данных исключены из Git.
+  Title upload/import берётся из stem исходного имени; polling/SSE точечно
+  обновляют текущую страницу, не пересоздавая upload/form DOM. `data/`,
+  `docforge-data/` и `target/` исключены из Git.
 - HTTP acceptance tests покрывают health/SPA fallback, auth/session cookie,
-  блокировку cross-origin writes по cookie, synthetic PDF upload, conversion +
-  download, SSE terminal event, text + page-comparison job/reports, editor patch +
-  revision, DOCX export + download, persistence/settings, удаление upload и
-  cancellation; CLI integration tests проверяют help и обработку отсутствующего
-  файла. Полный workspace suite прошёл в Stage 5 CI на Ubuntu и Windows.
-- Локально отсутствует Rust toolchain, поэтому Rust-команды выполнялись CI, а не
-  sandbox. JavaScript syntax/HTML/whitespace smoke checks дополняют, но не заменяют
-  Rust-проверки. Ручная браузерная приёмка Stage 5 ещё не выполнялась.
+  cross-origin protection, upload PDF/DOCX/raster, filename titles, conversion +
+  download, SSE, editor patch/revision, OCR job и searchable PDF/DOCX downloads,
+  local-file import для editor, compare job/page similarity и скачивание обоих
+  JSON/HTML отчётов, persistence/settings, удаление upload и cancellation.
+  OCR HTTP e2e требует Tesseract, `eng` и шрифт; CI требует его на Ubuntu и
+  позволяет пропустить его на Windows. Compare HTTP покрытие уже было достаточным
+  по созданию job, завершённому diff/page similarity и двум отчётам; Stage 6
+  дополнительно проверяет report downloads и имена из document title.
+- Пользователь сообщил, что ручная браузерная приёмка Stage 5 завершена и прошла;
+  после найденных дефектов сценарий «выбрать файл → ждать polling/SSE → upload»
+  ещё нужно повторить с новой версией. Локально отсутствует Rust toolchain,
+  поэтому Rust-команды подтверждаются CI; JavaScript syntax/whitespace smoke
+  checks — только вспомогательные проверки.
 
 ## Базовые компоненты и сохранённые ограничения
 
@@ -148,22 +161,25 @@
 
 ## Оставшаяся работа
 
-1. Провести ручную browser-приёмку Stage 5 по полному сценарию и при необходимости
-   исправить интеграцию SPA/API; Rust CI для текущей реализации уже зелёный.
-2. Проверить OCR на реальных сканах/PDF и качество Tesseract/layout. Synthetic e2e
-   подтверждает pipeline, но не точность на сложных документах.
-3. Провести ранее отложенную ручную приёмку этапов 2–4 на реальных PDF/DOCX/сканах
-   в Word/LibreOffice; отдельно проверить compare reports и сохранить ограничения
-   `extract_pdf`/DOCX roundtrip. Synthetic tests не заменяют реальную проверку.
-4. Выполнить расширенную cross-platform интеграционную приёмку Stage 6.
+1. Повторить после Stage 6 точечный browser regression: выбрать файл, дождаться
+   более 6 секунд (в том числе с активной задачей), проверить сохранение языка,
+   select/checkbox значений и успешно нажать Upload; Stage 5 основной сценарий уже
+   был принят пользователем.
+2. Выполнить ручную interoperability-приёмку реальных PDF/DOCX/сканов в Word и
+   LibreOffice, проверить layout/выводы OCR и страницы compare. Synthetic HTTP/OCR
+   tests подтверждают pipeline, но не качество на реальных документах.
+3. Stage 6 PR #9 открыт с зелёным cross-platform CI; после browser regression и
+   real-document acceptance провести обычный review/merge. Rust-команды в этом
+   sandbox не запускаются из-за отсутствующего toolchain.
 
 ## Локальные проверки
 
 В текущем sandbox отсутствуют `cargo`, `rustc` и `rustfmt`, поэтому Rust-команды
-локально не запускались. Все перечисленные ниже команды для текущего Stage 5
-прошли на Ubuntu и Windows в [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153).
-Run 50468629782 остаётся историческим подтверждением Stage 3, а run 50474490357 —
-Stage 4.
+локально не запускались. Stage 5 проверки прошли на Ubuntu и Windows в [CI run
+50613791554](https://github.com/Revaks/docforge/actions/runs/50613791554); Stage 6
+прошёл fmt, strict Clippy, workspace tests, CLI help и обязательный Linux OCR e2e
+в [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804).
+Run 50468629782 остаётся историческим подтверждением Stage 3, а run 50474490357 — Stage 4.
 
 ```sh
 cd rust/docforge

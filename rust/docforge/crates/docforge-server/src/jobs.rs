@@ -13,6 +13,7 @@ use image::DynamicImage;
 use serde_json::{json, Value};
 use tokio::task;
 
+use crate::api::filename_title;
 use crate::state::{now_ms, random_id, AppState, DocumentRecord, JobFile, JobRecord, UploadRecord};
 
 const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -251,10 +252,11 @@ async fn run_digitize(
     let source_for_worker = source.clone();
     let assets_for_worker = assets_work.clone();
     let language_for_worker = language.clone();
+    let title_for_worker = filename_title(&upload.name);
     let (spec, pdf_bytes, docx_bytes) = task::spawn_blocking(move || {
         fs::create_dir_all(&assets_for_worker).map_err(|error| error.to_string())?;
         let asset_anchor = assets_for_worker.join("digitized.pdf");
-        let spec = digitize_path(
+        let mut spec = digitize_path(
             &source_for_worker,
             &asset_anchor,
             &language_for_worker,
@@ -262,6 +264,7 @@ async fn run_digitize(
             &TesseractCli::new(),
         )
         .map_err(|error| error.to_string())?;
+        spec.title = title_for_worker;
         let pdf = write_searchable_pdf(&spec).map_err(|error| error.to_string())?;
         let docx = write_docx(&spec).map_err(|error| error.to_string())?;
         Ok::<_, String>((spec, pdf, docx))

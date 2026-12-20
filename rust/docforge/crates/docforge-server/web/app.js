@@ -48,6 +48,7 @@
   const docById = (id) => state.data.documents.find((document) => document.id === id);
   const jobActive = (job) => job && (job.status === "queued" || job.status === "running");
   const activeJobCount = () => state.data.jobs.filter(jobActive).length;
+  const sameJson = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
   async function api(path, options = {}) {
     const headers = new Headers(options.headers || {});
@@ -173,17 +174,24 @@
       api("/api/jobs"),
       api("/api/system"),
     ]);
-    state.data = {
+    const nextData = {
       ...state.data,
       ...appData,
       documents: documents.documents || [],
       uploads: uploads.uploads || [],
       jobs: jobs.jobs || [],
     };
+    const changed = {
+      documents: !sameJson(state.data.documents, nextData.documents),
+      uploads: !sameJson(state.data.uploads, nextData.uploads),
+      jobs: !sameJson(state.data.jobs, nextData.jobs),
+      settings: !sameJson(state.data.settings, nextData.settings),
+      system: !sameJson(state.system, system),
+    };
+    state.data = nextData;
     state.system = system;
-    updateEventSources();
-    if (state.authenticated && state.page !== "editor") render();
-    updateNavBadge();
+    if (changed.jobs) updateEventSources();
+    if (state.authenticated) syncVisiblePage(changed);
   }
 
   function updateNavBadge() {
@@ -197,6 +205,16 @@
       link.appendChild(badge);
     }
     badge.textContent = activeJobCount() > 99 ? "99+" : String(activeJobCount());
+  }
+
+  function syncVisiblePage(changed) {
+    if (changed.jobs) updateNavBadge();
+    const page = getRoute().page;
+    if (page === "convert" && (changed.documents || changed.jobs)) syncConvertPage(changed);
+    if (page === "digitize" && (changed.uploads || changed.jobs)) syncDigitizePage(changed);
+    if (page === "compare" && (changed.documents || changed.jobs)) syncComparePage(changed);
+    if (page === "jobs" && changed.jobs) syncJobsPage();
+    if (page === "settings" && (changed.settings || changed.system)) syncSettingsPage(changed);
   }
 
   function startPollLoop() {
@@ -224,8 +242,11 @@
       source.addEventListener("job", (event) => {
         try {
           const job = JSON.parse(event.data);
-          state.data.jobs = [job, ...state.data.jobs.filter((item) => item.id !== job.id)];
-          if (state.page === "jobs") render();
+          const current = state.data.jobs.find((item) => item.id === job.id);
+          if (sameJson(current, job)) return;
+          state.data.jobs = [...state.data.jobs.filter((item) => item.id !== job.id), job]
+            .sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
+          syncVisiblePage({ jobs: true });
           updateEventSources();
         } catch { /* A malformed event is ignored; polling will refresh the job. */ }
       });
@@ -295,14 +316,14 @@
     const actions = `<a class="button secondary" href="#digitize">Digitize a scan <span class="arrow">→</span></a>`;
     return `${pageHeader("Convert with confidence", "A calm workspace for turning text-based PDFs into editable documents, or exporting an edited document to another format.", actions)}
       <div class="grid three" style="margin-bottom:16px">
-        <div class="card stat-card"><span class="stat-icon">▤</span><div class="stat-label">Saved documents</div><div class="stat-value">${docs.length}</div><div class="stat-hint">Available in your local library</div></div>
-        <div class="card stat-card"><span class="stat-icon">▥</span><div class="stat-label">Pages indexed</div><div class="stat-value">${totalPages}</div><div class="stat-hint">Text layer and metadata preserved</div></div>
-        <div class="card stat-card"><span class="stat-icon">◷</span><div class="stat-label">Active jobs</div><div class="stat-value">${activeJobCount()}</div><div class="stat-hint">Progress continues in the background</div></div>
+        <div class="card stat-card"><span class="stat-icon">▤</span><div class="stat-label">Saved documents</div><div class="stat-value" id="convert-document-count">${docs.length}</div><div class="stat-hint">Available in your local library</div></div>
+        <div class="card stat-card"><span class="stat-icon">▥</span><div class="stat-label">Pages indexed</div><div class="stat-value" id="convert-page-count">${totalPages}</div><div class="stat-hint">Text layer and metadata preserved</div></div>
+        <div class="card stat-card"><span class="stat-icon">◷</span><div class="stat-label">Active jobs</div><div class="stat-value" id="convert-active-job-count">${activeJobCount()}</div><div class="stat-hint">Progress continues in the background</div></div>
       </div>
       <div class="grid main-side">
         <div class="grid">
-          <section class="card"><div class="card-header"><div><h2 class="card-title">Create a conversion</h2><p class="card-subtitle">Export a saved document to DOCX, EPUB or PDF.</p></div><span class="pill">Background job</span></div><div class="card-body"><div class="form-row"><div class="field"><label for="convert-document">Document</label><select class="select" id="convert-document">${docOptions()}</select></div><div class="field"><label for="convert-format">Export format</label><select class="select" id="convert-format"><option value="docx">DOCX · editable Word document</option><option value="epub">EPUB · e-reader format</option><option value="pdf">PDF · requires LibreOffice</option></select></div></div><div class="form-actions"><button class="button" id="run-convert" ${docs.length ? "" : "disabled"}>Start conversion <span class="arrow">→</span></button><a class="button ghost" href="#jobs">View job activity</a></div>${docs.length ? "" : `<div style="margin-top:16px">${emptyState("＋", "Start by adding a document", "Upload a PDF or DOCX below. Your document will appear here and in the editor.")}</div>`}</div></section>
-          <section class="card"><div class="card-header"><div><h2 class="card-title">Your document library</h2><p class="card-subtitle">${docs.length} ${docs.length === 1 ? "document" : "documents"} stored locally.</p></div>${docs.length ? `<a class="link" href="#editor/${esc(docs[0].id)}">Open latest</a>` : ""}</div><div class="card-body">${renderDocumentList(docs, 5)}</div></section>
+          <section class="card"><div class="card-header"><div><h2 class="card-title">Create a conversion</h2><p class="card-subtitle">Export a saved document to DOCX, EPUB or PDF.</p></div><span class="pill">Background job</span></div><div class="card-body"><div class="form-row"><div class="field"><label for="convert-document">Document</label><select class="select" id="convert-document">${docOptions()}</select></div><div class="field"><label for="convert-format">Export format</label><select class="select" id="convert-format"><option value="docx">DOCX · editable Word document</option><option value="epub">EPUB · e-reader format</option><option value="pdf">PDF · requires LibreOffice</option></select></div></div><div class="form-actions"><button class="button" id="run-convert" ${docs.length ? "" : "disabled"}>Start conversion <span class="arrow">→</span></button><a class="button ghost" href="#jobs">View job activity</a></div><div id="convert-empty-state" style="margin-top:16px" ${docs.length ? "hidden" : ""}>${emptyState("＋", "Start by adding a document", "Upload a PDF or DOCX below. Your document will appear here and in the editor.")}</div></div></section>
+          <section class="card"><div class="card-header"><div><h2 class="card-title">Your document library</h2><p class="card-subtitle" id="convert-library-count">${docs.length} ${docs.length === 1 ? "document" : "documents"} stored locally.</p></div><a class="link" id="convert-open-latest" href="${docs.length ? `#editor/${esc(docs[0].id)}` : "#convert"}" ${docs.length ? "" : "hidden"}>Open latest</a></div><div class="card-body"><div id="convert-document-list">${renderDocumentList(docs, 5)}</div></div></section>
         </div>
         ${uploadPanel("document")}
       </div>`;
@@ -314,8 +335,8 @@
     return `${pageHeader("Bring scans to life", "Run OCR against scanned PDFs or images, then download a searchable PDF and an editable DOCX.", `<a class="button secondary" href="#jobs">Open job center <span class="arrow">→</span></a>`)}
       <div class="grid main-side">
         <div class="grid">
-          <section class="card"><div class="card-header"><div><h2 class="card-title">Digitization settings</h2><p class="card-subtitle">Choose an uploaded scan and OCR language hints.</p></div><span class="pill">Tesseract OCR</span></div><div class="card-body"><div class="field"><label for="digitize-upload">Source scan</label><select class="select" id="digitize-upload"><option value="">Upload a scan first</option>${uploads.map((upload) => `<option value="${esc(upload.id)}">${esc(upload.name)} · ${prettySize(upload.size)}</option>`).join("")}</select><span class="help-text">The upload is also added to your document library for review.</span></div><div class="form-row"><div class="field"><label for="digitize-language">OCR languages</label><input class="input" id="digitize-language" value="${esc(state.data.settings?.defaultLanguage || "ru,en")}" maxlength="64"><span class="help-text">For example: ru,en</span></div><div class="field"><label for="digitize-dpi">Render resolution</label><select class="select" id="digitize-dpi"><option value="150">150 DPI · faster</option><option value="200" selected>200 DPI · balanced</option><option value="300">300 DPI · detailed</option></select></div></div><div class="form-actions"><button class="button" id="run-digitize" ${uploads.length ? "" : "disabled"}>Start OCR <span class="arrow">→</span></button></div><div class="notice warning" style="margin-top:15px">Tesseract and the requested language packs must already be installed. DocForge does not download OCR tools or models.</div></div></section>
-          <section class="card"><div class="card-header"><div><h2 class="card-title">Recent digitization jobs</h2><p class="card-subtitle">Searchable PDF and DOCX exports appear when a job completes.</p></div></div><div class="card-body">${recent.length ? `<div class="list">${recent.map(jobRow).join("")}</div>` : emptyState("⌕", "No OCR jobs yet", "Upload a scan and start a digitization job to see progress here.")}</div></section>
+          <section class="card"><div class="card-header"><div><h2 class="card-title">Digitization settings</h2><p class="card-subtitle">Choose an uploaded scan and OCR language hints.</p></div><span class="pill">Tesseract OCR</span></div><div class="card-body"><div class="field"><label for="digitize-upload">Source scan</label><select class="select" id="digitize-upload"><option value="">${uploads.length ? "Choose a scan" : "Upload a scan first"}</option>${uploads.map((upload) => `<option value="${esc(upload.id)}">${esc(upload.name)} · ${prettySize(upload.size)}</option>`).join("")}</select><span class="help-text">The upload is also added to your document library for review.</span></div><div class="form-row"><div class="field"><label for="digitize-language">OCR languages</label><input class="input" id="digitize-language" value="${esc(state.data.settings?.defaultLanguage || "ru,en")}" maxlength="64"><span class="help-text">For example: ru,en</span></div><div class="field"><label for="digitize-dpi">Render resolution</label><select class="select" id="digitize-dpi"><option value="150">150 DPI · faster</option><option value="200" selected>200 DPI · balanced</option><option value="300">300 DPI · detailed</option></select></div></div><div class="form-actions"><button class="button" id="run-digitize" ${uploads.length ? "" : "disabled"}>Start OCR <span class="arrow">→</span></button></div><div class="notice warning" style="margin-top:15px">Tesseract and the requested language packs must already be installed. DocForge does not download OCR tools or models.</div></div></section>
+          <section class="card"><div class="card-header"><div><h2 class="card-title">Recent digitization jobs</h2><p class="card-subtitle">Searchable PDF and DOCX exports appear when a job completes.</p></div></div><div class="card-body" id="digitize-job-list">${recentJobList(recent, "⌕", "No OCR jobs yet", "Upload a scan and start a digitization job to see progress here.")}</div></section>
         </div>
         ${uploadPanel("scan")}
       </div>`;
@@ -327,8 +348,8 @@
     return `${pageHeader("Compare documents", "Review paragraph-level differences and optionally compare corresponding rasterized pages.", `<a class="button secondary" href="#jobs">View comparisons <span class="arrow">→</span></a>`)}
       <div class="grid main-side">
         <div class="grid">
-          <section class="card"><div class="card-header"><div><h2 class="card-title">Set up a comparison</h2><p class="card-subtitle">Choose two documents already in your library.</p></div><span class="pill">Text diff</span></div><div class="card-body"><div class="form-row"><div class="field"><label for="compare-a">Document A · before</label><select class="select" id="compare-a">${docOptions()}</select></div><div class="field"><label for="compare-b">Document B · after</label><select class="select" id="compare-b">${docOptions()}</select></div></div><label class="checkbox-row"><input id="compare-pages" type="checkbox"> Include page image similarity <span class="help-text">PDFs use PDFium; DOCX page render requires LibreOffice.</span></label><div class="form-actions"><button class="button" id="run-compare" ${docs.length < 2 ? "disabled" : ""}>Compare documents <span class="arrow">→</span></button></div>${docs.length < 2 ? `<div style="margin-top:15px">${emptyState("≋", "Add two documents to compare", "Upload two files using the panel to the right. Text comparison does not require OCR.")}</div>` : ""}</div></section>
-          <section class="card"><div class="card-header"><div><h2 class="card-title">Recent comparisons</h2><p class="card-subtitle">Each comparison produces a JSON and a self-contained HTML report.</p></div></div><div class="card-body">${compareJobs.length ? `<div class="list">${compareJobs.map(jobRow).join("")}</div>` : emptyState("≋", "No comparisons yet", "Your comparison reports will be available here and in Jobs.")}</div></section>
+          <section class="card"><div class="card-header"><div><h2 class="card-title">Set up a comparison</h2><p class="card-subtitle">Choose two documents already in your library.</p></div><span class="pill">Text diff</span></div><div class="card-body"><div class="form-row"><div class="field"><label for="compare-a">Document A · before</label><select class="select" id="compare-a">${docOptions()}</select></div><div class="field"><label for="compare-b">Document B · after</label><select class="select" id="compare-b">${docOptions()}</select></div></div><label class="checkbox-row"><input id="compare-pages" type="checkbox"> Include page image similarity <span class="help-text">PDFs use PDFium; DOCX page render requires LibreOffice.</span></label><div class="form-actions"><button class="button" id="run-compare" ${docs.length < 2 ? "disabled" : ""}>Compare documents <span class="arrow">→</span></button></div><div id="compare-empty-state" style="margin-top:15px" ${docs.length >= 2 ? "hidden" : ""}>${emptyState("≋", "Add two documents to compare", "Upload two files using the panel to the right. Text comparison does not require OCR.")}</div></div></section>
+          <section class="card"><div class="card-header"><div><h2 class="card-title">Recent comparisons</h2><p class="card-subtitle">Each comparison produces a JSON and a self-contained HTML report.</p></div></div><div class="card-body" id="compare-job-list">${recentJobList(compareJobs, "≋", "No comparisons yet", "Your comparison reports will be available here and in Jobs.")}</div></section>
         </div>
         ${uploadPanel("document")}
       </div>`;
@@ -370,28 +391,142 @@
     const title = job.input?.target ? `Export to ${String(job.input.target).toUpperCase()}` : jobLabel(job);
     const digitizedDocument = safeId(job.output?.documentId) ? `<a class="button secondary small" href="#editor/${encodeURIComponent(job.output.documentId)}">Open OCR document</a>` : "";
     const cancel = jobActive(job) ? `<button class="button danger small" data-cancel-job="${esc(job.id)}">Cancel</button>` : "";
-    return `<div class="job-card"><div class="job-top"><div><h3 class="job-name">${esc(title)}</h3><p class="job-stage">${esc(job.stage || job.status || "Queued")}</p></div>${jobStatus(job)}</div><div class="progress-line"><progress max="100" value="${percent}" aria-label="${percent}% complete"></progress><span class="progress-label">${percent}%</span></div>${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ""}${compareJobResult(job)}${jobFiles(job)}${digitizedDocument}${cancel ? `<div class="form-actions">${cancel}</div>` : ""}<div class="job-meta">Started ${esc(humanDate(job.createdAt))} · ID ${esc(String(job.id || "").slice(0, 8))}</div></div>`;
+    return `<div class="job-card" data-job-card="${esc(job.id)}"><div class="job-top"><div><h3 class="job-name">${esc(title)}</h3><p class="job-stage">${esc(job.stage || job.status || "Queued")}</p></div>${jobStatus(job)}</div><div class="progress-line"><progress max="100" value="${percent}" aria-label="${percent}% complete"></progress><span class="progress-label">${percent}%</span></div>${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ""}${compareJobResult(job)}${jobFiles(job)}${digitizedDocument}${cancel ? `<div class="form-actions">${cancel}</div>` : ""}<div class="job-meta">Started ${esc(humanDate(job.createdAt))} · ID ${esc(String(job.id || "").slice(0, 8))}</div></div>`;
   }
 
   function renderJobs() {
     const jobs = state.data.jobs;
     const active = jobs.filter(jobActive);
     const finished = jobs.filter((job) => !jobActive(job));
-    const content = jobs.length ? `<div class="grid two">${jobs.map(jobRow).join("")}</div>` : emptyState("◷", "No jobs yet", "Conversions, OCR runs and comparisons will appear here with progress and downloads.");
+    const content = jobsList(jobs);
     return `${pageHeader("Work in progress", "Every conversion, OCR run and comparison is stored locally and can be checked here.", `<button class="button secondary" id="refresh-jobs">Refresh activity <span class="arrow">↻</span></button>`)}
-      <div class="grid three" style="margin-bottom:17px"><div class="card stat-card"><span class="stat-icon">◷</span><div class="stat-label">Active</div><div class="stat-value">${active.length}</div><div class="stat-hint">Queued or running now</div></div><div class="card stat-card"><span class="stat-icon">✓</span><div class="stat-label">Finished</div><div class="stat-value">${finished.length}</div><div class="stat-hint">Completed or failed</div></div><div class="card stat-card"><span class="stat-icon">↓</span><div class="stat-label">Available files</div><div class="stat-value">${jobs.reduce((sum, job) => sum + (job.files?.length || 0), 0)}</div><div class="stat-hint">Download results from each job</div></div></div>
-      <section class="card"><div class="card-header"><div><h2 class="card-title">Recent activity</h2><p class="card-subtitle">Live updates use server-sent events, with a lightweight status refresh as fallback.</p></div></div><div class="card-body">${content}</div></section>`;
+      <div class="grid three" style="margin-bottom:17px"><div class="card stat-card"><span class="stat-icon">◷</span><div class="stat-label">Active</div><div class="stat-value" id="jobs-active-count">${active.length}</div><div class="stat-hint">Queued or running now</div></div><div class="card stat-card"><span class="stat-icon">✓</span><div class="stat-label">Finished</div><div class="stat-value" id="jobs-finished-count">${finished.length}</div><div class="stat-hint">Completed or failed</div></div><div class="card stat-card"><span class="stat-icon">↓</span><div class="stat-label">Available files</div><div class="stat-value" id="jobs-file-count">${jobs.reduce((sum, job) => sum + (job.files?.length || 0), 0)}</div><div class="stat-hint">Download results from each job</div></div></div>
+      <section class="card"><div class="card-header"><div><h2 class="card-title">Recent activity</h2><p class="card-subtitle">Live updates use server-sent events, with a lightweight status refresh as fallback.</p></div></div><div class="card-body" id="jobs-list">${content}</div></section>`;
+  }
+
+  function jobsList(jobs) {
+    return jobs.length
+      ? `<div class="grid two">${jobs.map(jobRow).join("")}</div>`
+      : emptyState("◷", "No jobs yet", "Conversions, OCR runs and comparisons will appear here with progress and downloads.");
+  }
+
+  function recentJobList(jobs, icon, title, description) {
+    return jobs.length
+      ? `<div class="list">${jobs.map(jobRow).join("")}</div>`
+      : emptyState(icon, title, description);
+  }
+
+  function setText(id, value) {
+    const element = document.getElementById(id);
+    if (element) element.textContent = String(value);
+  }
+
+  function updateDocumentSelect(id) {
+    const select = document.getElementById(id);
+    if (!select) return;
+    const selected = select.value;
+    select.innerHTML = docOptions();
+    select.value = state.data.documents.some((document) => document.id === selected) ? selected : "";
+  }
+
+  function syncConvertPage(changed) {
+    if (changed.documents) {
+      const documents = state.data.documents;
+      setText("convert-document-count", documents.length);
+      setText("convert-page-count", documents.reduce((total, item) => total + Number(item.pageCount || 0), 0));
+      updateDocumentSelect("convert-document");
+      const button = document.getElementById("run-convert");
+      if (button) button.disabled = documents.length === 0;
+      const empty = document.getElementById("convert-empty-state");
+      if (empty) empty.hidden = documents.length > 0;
+      const count = document.getElementById("convert-library-count");
+      if (count) count.textContent = `${documents.length} ${documents.length === 1 ? "document" : "documents"} stored locally.`;
+      const list = document.getElementById("convert-document-list");
+      if (list) list.innerHTML = renderDocumentList(documents, 5);
+      const latest = document.getElementById("convert-open-latest");
+      if (latest) {
+        latest.hidden = documents.length === 0;
+        latest.href = documents.length ? `#editor/${encodeURIComponent(documents[0].id)}` : "#convert";
+      }
+    }
+    if (changed.jobs) setText("convert-active-job-count", activeJobCount());
+  }
+
+  function syncDigitizePage(changed) {
+    if (changed.uploads) {
+      const uploads = state.data.uploads.filter((upload) => upload.extension !== "docx");
+      const select = document.getElementById("digitize-upload");
+      if (select) {
+        const selected = select.value;
+        select.innerHTML = `<option value="">${uploads.length ? "Choose a scan" : "Upload a scan first"}</option>${uploads.map((upload) => `<option value="${esc(upload.id)}">${esc(upload.name)} · ${prettySize(upload.size)}</option>`).join("")}`;
+        select.value = uploads.some((upload) => upload.id === selected) ? selected : "";
+      }
+      const button = document.getElementById("run-digitize");
+      if (button) button.disabled = uploads.length === 0;
+    }
+    if (changed.jobs) {
+      const recent = state.data.jobs.filter((job) => job.kind === "digitize").slice(0, 3);
+      const list = document.getElementById("digitize-job-list");
+      if (list) list.innerHTML = recentJobList(recent, "⌕", "No OCR jobs yet", "Upload a scan and start a digitization job to see progress here.");
+    }
+  }
+
+  function syncComparePage(changed) {
+    if (changed.documents) {
+      updateDocumentSelect("compare-a");
+      updateDocumentSelect("compare-b");
+      const button = document.getElementById("run-compare");
+      if (button) button.disabled = state.data.documents.length < 2;
+      const empty = document.getElementById("compare-empty-state");
+      if (empty) empty.hidden = state.data.documents.length >= 2;
+    }
+    if (changed.jobs) {
+      const recent = state.data.jobs.filter((job) => job.kind === "compare").slice(0, 3);
+      const list = document.getElementById("compare-job-list");
+      if (list) list.innerHTML = recentJobList(recent, "≋", "No comparisons yet", "Your comparison reports will be available here and in Jobs.");
+    }
+  }
+
+  function syncJobsPage() {
+    const jobs = state.data.jobs;
+    setText("jobs-active-count", jobs.filter(jobActive).length);
+    setText("jobs-finished-count", jobs.filter((job) => !jobActive(job)).length);
+    setText("jobs-file-count", jobs.reduce((sum, job) => sum + (job.files?.length || 0), 0));
+    const list = document.getElementById("jobs-list");
+    if (list) list.innerHTML = jobsList(jobs);
+  }
+
+  function syncSettingsPage(changed) {
+    const language = document.getElementById("settings-language");
+    if (changed.settings && language && language.dataset.dirty !== "true") {
+      language.value = state.data.settings?.defaultLanguage || "ru,en";
+    }
+    if (changed.system) {
+      const tools = state.system?.tools || {};
+      const list = document.getElementById("settings-tool-list");
+      if (list) {
+        list.innerHTML = `${renderToolItem("Tesseract OCR", tools.tesseract)}${renderToolItem("LibreOffice", tools.soffice)}${renderToolItem("EPUBCheck", tools.epubcheck)}${renderToolItem("Java runtime", tools.java)}`;
+      }
+      const font = document.getElementById("settings-font-status");
+      if (font) font.innerHTML = renderFontStatus(tools.cyrillicFont);
+    }
   }
 
   function renderToolItem(label, available) {
     return `<div class="tool-item"><span>${esc(label)}</span><span class="tool-state${available ? " available" : ""}">${available ? `<span class="online-dot"></span>Available` : "Not found"}</span></div>`;
   }
 
+  function renderFontStatus(font) {
+    return font
+      ? `<p class="help-text" style="margin-top:12px">Searchable PDF font: ${esc(font)}</p>`
+      : `<div class="notice warning" style="margin-top:12px">No common Cyrillic TrueType font was detected. Searchable PDF export may need DOCFORGE_FONT_PATH.</div>`;
+  }
+
   function renderSettings() {
     const tools = state.system?.tools || {};
     return `${pageHeader("Your local defaults", "Preferences and diagnostics are kept with your local DocForge installation.")}
       <div class="grid main-side"><section class="card"><div class="card-header"><div><h2 class="card-title">Document preferences</h2><p class="card-subtitle">These defaults are used for new documents and OCR jobs.</p></div><span class="pill">Saved locally</span></div><div class="card-body"><form id="settings-form"><div class="field"><label for="settings-language">Default language hints</label><input class="input" id="settings-language" name="defaultLanguage" value="${esc(state.data.settings?.defaultLanguage || "ru,en")}" maxlength="64"><span class="help-text">A short BCP-47 list such as ru,en. OCR language packs still need to be installed separately.</span></div><div class="form-actions"><button class="button" type="submit">Save preferences</button></div></form><hr class="card-rule"><div class="notice">DocForge listens on 127.0.0.1 and keeps documents in its local data directory. No remote service or cloud storage is used.</div></div></section>
-      <section class="card"><div class="card-header"><div><h2 class="card-title">Optional tools</h2><p class="card-subtitle">Unavailable tools disable only the features that need them.</p></div></div><div class="card-body"><div class="tool-list">${renderToolItem("Tesseract OCR", tools.tesseract)}${renderToolItem("LibreOffice", tools.soffice)}${renderToolItem("EPUBCheck", tools.epubcheck)}${renderToolItem("Java runtime", tools.java)}</div>${tools.cyrillicFont ? `<p class="help-text" style="margin-top:12px">Searchable PDF font: ${esc(tools.cyrillicFont)}</p>` : `<div class="notice warning" style="margin-top:12px">No common Cyrillic TrueType font was detected. Searchable PDF export may need DOCFORGE_FONT_PATH.</div>`}</div></section></div>`;
+      <section class="card"><div class="card-header"><div><h2 class="card-title">Optional tools</h2><p class="card-subtitle">Unavailable tools disable only the features that need them.</p></div></div><div class="card-body"><div class="tool-list" id="settings-tool-list">${renderToolItem("Tesseract OCR", tools.tesseract)}${renderToolItem("LibreOffice", tools.soffice)}${renderToolItem("EPUBCheck", tools.epubcheck)}${renderToolItem("Java runtime", tools.java)}</div><div id="settings-font-status">${renderFontStatus(tools.cyrillicFont)}</div></div></section></div>`;
   }
 
   function renderEditorLoading() {
@@ -485,6 +620,9 @@
     document.getElementById("run-digitize")?.addEventListener("click", runDigitize);
     document.getElementById("run-compare")?.addEventListener("click", runCompare);
     document.getElementById("refresh-jobs")?.addEventListener("click", () => refreshData().catch((error) => notify(error.message, true)));
+    document.getElementById("settings-language")?.addEventListener("input", (event) => {
+      event.currentTarget.dataset.dirty = "true";
+    });
     document.getElementById("settings-form")?.addEventListener("submit", saveSettings);
     document.getElementById("save-document")?.addEventListener("click", () => saveDocument());
     document.getElementById("editor-title")?.addEventListener("input", () => {
@@ -499,7 +637,6 @@
     document.getElementById("export-docx")?.addEventListener("click", () => exportDocument("docx"));
     document.getElementById("export-pdf")?.addEventListener("click", () => exportDocument("pdf"));
     document.getElementById("export-epub")?.addEventListener("click", () => exportDocument("epub"));
-    document.querySelectorAll("[data-cancel-job]").forEach((button) => button.addEventListener("click", () => cancelJob(button.dataset.cancelJob)));
   }
 
   async function uploadSelectedFile() {
@@ -586,8 +723,11 @@
     try {
       const response = await api("/api/settings", { method: "PATCH", body: { defaultLanguage } });
       state.data.settings = response.settings;
+      const languageInput = document.getElementById("settings-language");
+      if (languageInput && languageInput.value === defaultLanguage) {
+        delete languageInput.dataset.dirty;
+      }
       notify("Preferences saved to your local data directory.");
-      render();
     } catch (error) { notify(error.message || "Could not save settings.", true); }
   }
 
@@ -718,6 +858,10 @@
   }
 
   function attachHashChange() {
+    app.addEventListener("click", (event) => {
+      const target = event.target instanceof Element ? event.target.closest("[data-cancel-job]") : null;
+      if (target) cancelJob(target.dataset.cancelJob);
+    });
     window.addEventListener("hashchange", async () => {
       if (state.dirty && !window.confirm("You have unsaved edits. Leave this document?")) {
         history.pushState(null, "", `#editor/${state.currentDocument?.id || ""}`);

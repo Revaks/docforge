@@ -20,30 +20,36 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
 - Этап 4 — `compare` смержен в `main` как PR #5 после успешного fmt, strict
   Clippy, workspace tests и CLI help на Ubuntu/Windows (CI run 50474490357).
   Реальная ручная проверка документов остаётся открытой.
-- Этап 5 реализован в текущей ветке `arena/65c0ee43-docforge`: локальный API,
+- Этап 5 реализован и смержен в `main` PR #7 (`b71c425`): локальный API,
   фоновые jobs/SSE, build-free SPA/editor, ревизии/экспорт и CLI `ui`/`edit`.
-  HTTP и CLI integration tests, `cargo fmt --all --check`, strict Clippy,
-  `cargo test --workspace --locked` и CLI help прошли на Ubuntu/Windows в
-  [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153).
-  PR #7 открыт; ручная браузерная приёмка ещё не выполнена.
-- Этап 6 — cross-platform качество и расширенная интеграционная приёмка; текущий
-  приоритет — ручная браузерная приёмка Stage 5, затем реальные документы этапов
-  2–4 и дополнительная проверка качества/совместимости.
+  [CI run 50613791554](https://github.com/Revaks/docforge/actions/runs/50613791554)
+  прошёл на Ubuntu/Windows; пользователь сообщил, что основная браузерная приёмка
+  Stage 5 завершена.
+- Этап 6 (issue #8) фиксирует регрессии из этой приёмки: для upload и
+  `docforge edit` title берётся из stem оригинального файла; polling/SSE обновляют
+  только изменившиеся области страницы, не удаляя file input и значения форм;
+  HTTP tests проверяют guarded digitize downloads и успешный editor import.
+  Compare HTTP уже проверял job/diff/page similarity и наличие двух reports; теперь
+  дополнительно проверяются различающиеся title-based имена и скачивание JSON/HTML.
+  Stage 6 PR #9 открыт; [CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804)
+  прошёл на Ubuntu/Windows, включая обязательный Linux OCR e2e.
 
 ## Ближайшие действия
 
-1. Провести ручную браузерную приёмку открытого Stage 5 PR #7 через `docforge ui`
-   и `docforge edit <file>`: обмен токена, hash-route, прогресс upload, job/SSE
-   updates и downloads, editor autosave/revision restore и export. При проблемах
-   исправить SPA/API и повторить CI.
-2. Проверить OCR на реальных сканах/PDF и качество Tesseract/layout; синтетический
-   OCR e2e подтверждает прохождение конвейера, но не точность на сложных документах.
-3. Провести ранее отложенную приёмку Stage 2–3 на реальных PDF/DOCX в
-   Word/LibreOffice и проверить ограничения layout/interoperability.
-4. Проверить compare на реальных PDF/DOCX/сканах; synthetic fixtures не проверяют
-   качество страниц и отчётов на реальных документах.
-5. После ручных проверок завершить расширенную cross-platform integration/quality
-   приёмку Stage 6.
+1. После Stage 6 изменений повторить browser regression: выбрать файл, ждать более
+   6 секунд в покое и во время активной задачи, затем загрузить; проверить, что
+   язык, selects/checkboxes и введённые Settings остаются на месте. Основные Stage 5
+   потоки пользователь уже принял; этот точечный сценарий после исправления ещё
+   нужно повторить вручную.
+2. Проверить реальные PDF/DOCX и сканы в Word и LibreOffice — форматирование,
+   searchable PDF, DOCX roundtrip и экспорт. Автотесты на синтетических файлах не
+   заменяют interoperability acceptance.
+3. Оценить OCR/layout на реальных сканах/PDF и сравнить реальные документы;
+   синтетические OCR/compare tests подтверждают pipeline, но не качество на сложных
+   страницах и отчётах.
+4. Сверить в GitHub, что Stage 6 PR имеет зелёный Ubuntu/Windows CI (fmt, strict
+   Clippy, workspace tests, CLI help и обязательный Linux OCR e2e); затем провести
+   обычный review/merge workflow.
 
 ## Технические ограничения и установки
 
@@ -70,8 +76,9 @@ standalone Rust Cargo workspace (CLI и локальный `axum`-сервер);
   не фатально и видно в `page_counts`/HTML.
 - Сохранять единственный `static Mutex<Option<Pdfium>>` в `ingest.rs`; не вызывать
   PDFium bind на каждый запрос. Сохранять `#![forbid(unsafe_code)]`.
-- Не добавлять `target/`, большие тестовые данные или результаты конвертации в
-  Git. Использовать синтетические input fixtures и временные директории.
+- Не добавлять `data/`, `docforge-data/`, `target/`, временные файлы и большие
+  тестовые данные/результаты конвертации в Git. Использовать синтетические input
+  fixtures и временные директории.
 
 ## Команды Rust stable
 
@@ -86,7 +93,8 @@ cargo run --locked -p docforge-cli -- compare old.pdf new.pdf --json --pages
 ```
 
 В этой sandbox-копии нет `cargo`, `rustc` и `rustfmt`, поэтому локальные Rust-команды
-невозможны. Текущая Stage 5 версия прошла fmt, strict Clippy, полный workspace
-suite и CLI help на Ubuntu/Windows в [CI run 50613015153](https://github.com/Revaks/docforge/actions/runs/50613015153).
-Ubuntu job также выполнил обязательный OCR e2e. Весь код и CI остаются в
-`rust/docforge` и `.github/workflows/docforge.yml`.
+невозможны. Stage 5 прошёл fmt, strict Clippy, полный workspace suite и CLI help на
+Ubuntu/Windows в [CI run 50613791554](https://github.com/Revaks/docforge/actions/runs/50613791554);
+Ubuntu job выполнил обязательный OCR e2e. Stage 6 PR #9 прошёл те же проверки в
+[CI run 50633690804](https://github.com/Revaks/docforge/actions/runs/50633690804).
+Весь код и CI остаются в `rust/docforge` и `.github/workflows/docforge.yml`.

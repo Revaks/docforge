@@ -110,6 +110,9 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
 
+    use std::io::Cursor;
+    use std::process::Command;
+
     use axum::body::{to_bytes, Body};
     use axum::http::{header, Request, StatusCode};
     use serde_json::{json, Value};
@@ -129,6 +132,51 @@ mod tests {
             .await
             .expect("read HTTP response");
         serde_json::from_slice(&bytes).expect("parse HTTP JSON")
+    }
+
+    async fn upload_pdf(app: &Router, token: &str, filename: &str, bytes: &[u8]) -> Value {
+        upload_file(app, token, filename, "application/pdf", bytes, "en").await
+    }
+
+    async fn upload_file(
+        app: &Router,
+        token: &str,
+        filename: &str,
+        content_type: &str,
+        bytes: &[u8],
+        language: &str,
+    ) -> Value {
+        let boundary = "docforge-http-upload-boundary";
+        let mut multipart = Vec::new();
+        multipart.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        multipart.extend_from_slice(bytes);
+        multipart.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{language}\r\n--{boundary}--\r\n"
+            )
+            .as_bytes(),
+        );
+        let response = send(
+            app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/uploads")
+                .header(AUTH_HEADER, token)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multipart))
+                .expect("build upload request"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        json_body(response).await
     }
 
     fn authorized_request(method: &str, uri: &str, token: &str) -> Request<Body> {
@@ -170,8 +218,38 @@ mod tests {
         pdf.into_bytes()
     }
 
+    fn synthetic_ocr_pdf() -> Vec<u8> {
+        let stream = "BT /F1 40 Tf 1 0 0 1 45 690 Tm (DOCFORGE HTTP OCR TEST 123) Tj ET\n";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{}endstream", stream.len(), stream),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+        }
+        let xref_offset = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Root 1 0 R /Size {} >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        pdf.into_bytes()
+    }
+
     async fn wait_for_job(app: &Router, token: &str, job_id: &str) -> Value {
-        timeout(Duration::from_secs(15), async {
+        timeout(Duration::from_secs(60), async {
             loop {
                 let response = send(
                     app,
@@ -240,6 +318,11 @@ mod tests {
             .expect("read embedded script");
         let script_text = String::from_utf8(script_bytes.to_vec()).expect("script is UTF-8");
         assert!(script_text.contains("hashchange"));
+        assert!(script_text.contains("document.title || document.name"));
+        assert!(script_text.contains("function syncVisiblePage(changed)"));
+        assert!(script_text.contains("function syncSettingsPage(changed)"));
+        assert!(script_text.contains("language.dataset.dirty !== \"true\""));
+        assert!(!script_text.contains("state.page !== \"editor\") render();"));
 
         for path in ["/api/missing", "/assets", "/assets/missing.js"] {
             let missing = send(
@@ -329,34 +412,8 @@ mod tests {
         .await;
         assert_eq!(cross_origin_write.status(), StatusCode::UNAUTHORIZED);
 
-        let boundary = "docforge-acceptance-boundary";
-        let mut multipart = Vec::new();
-        multipart.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../acceptance.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
-            )
-            .as_bytes(),
-        );
-        multipart.extend_from_slice(&synthetic_pdf());
-        multipart.extend_from_slice(
-            format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n--{boundary}--\r\n").as_bytes(),
-        );
-        let upload = send(
-            &app,
-            Request::builder()
-                .method("POST")
-                .uri("/api/uploads")
-                .header(AUTH_HEADER, token.as_str())
-                .header(
-                    header::CONTENT_TYPE,
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(Body::from(multipart))
-                .expect("build upload request"),
-        )
-        .await;
-        assert_eq!(upload.status(), StatusCode::CREATED);
-        let upload_json = json_body(upload).await;
+        let upload_bytes = synthetic_pdf();
+        let upload_json = upload_pdf(&app, &token, "../../acceptance.pdf", &upload_bytes).await;
         let document_id = upload_json["document"]["id"]
             .as_str()
             .expect("document ID")
@@ -366,6 +423,17 @@ mod tests {
             .expect("upload ID")
             .to_string();
         assert_eq!(upload_json["upload"]["name"], "acceptance.pdf");
+        assert_eq!(upload_json["document"]["title"], "acceptance");
+        let other_upload = upload_pdf(&app, &token, "other-version.pdf", &upload_bytes).await;
+        assert_eq!(other_upload["document"]["title"], "other-version");
+        let other_document_id = other_upload["document"]["id"]
+            .as_str()
+            .expect("second document ID")
+            .to_string();
+        let other_upload_id = other_upload["upload"]["id"]
+            .as_str()
+            .expect("second upload ID")
+            .to_string();
         let block = upload_json["document"]["blockCount"]
             .as_u64()
             .expect("block count");
@@ -394,9 +462,7 @@ mod tests {
         assert_eq!(conversion_json["job"]["status"], "queued");
         let conversion = wait_for_job(&app, &token, &conversion_id).await;
         assert_eq!(conversion["status"], "done");
-        assert!(conversion["files"][0]["name"]
-            .as_str()
-            .is_some_and(|name| name.ends_with(".docx")));
+        assert_eq!(conversion["files"][0]["name"], "acceptance.docx");
         let events = send(
             &app,
             authorized_request("GET", &format!("/api/jobs/{conversion_id}/events"), &token),
@@ -481,7 +547,7 @@ mod tests {
                     json!({
                         "kind": "compare",
                         "aId": document_id.clone(),
-                        "bId": document_id.clone(),
+                        "bId": other_document_id,
                         "pages": true
                     })
                     .to_string(),
@@ -499,12 +565,44 @@ mod tests {
         assert_eq!(comparison["status"], "done");
         assert_eq!(
             comparison["output"]["diff"]["summary"]["similarity_percent"].as_f64(),
-            Some(100.0)
+            Some(0.0)
         );
         assert_eq!(
             comparison["files"].as_array().map(|files| files.len()),
             Some(2)
         );
+        assert_eq!(
+            comparison["files"][0]["name"],
+            "acceptance-vs-other-version.json"
+        );
+        assert_eq!(
+            comparison["files"][1]["name"],
+            "acceptance-vs-other-version.html"
+        );
+        for (filename, content_type) in [
+            ("acceptance-vs-other-version.json", "application/json"),
+            ("acceptance-vs-other-version.html", "text/html"),
+        ] {
+            let report = send(
+                &app,
+                authorized_request(
+                    "GET",
+                    &format!("/api/jobs/{compare_id}/download?file={filename}"),
+                    &token,
+                ),
+            )
+            .await;
+            assert_eq!(report.status(), StatusCode::OK);
+            assert!(report
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with(content_type)));
+            let report_bytes = to_bytes(report.into_body(), 2 * 1024 * 1024)
+                .await
+                .expect("read comparison report download");
+            assert!(!report_bytes.is_empty());
+        }
         assert_eq!(comparison["output"]["pages"][0]["page"], 1);
         assert_eq!(comparison["output"]["pages"][0]["similarity"], 100.0);
 
@@ -527,6 +625,7 @@ mod tests {
             .to_string();
         let exported = wait_for_job(&app, &token, &export_id).await;
         assert_eq!(exported["status"], "done");
+        assert_eq!(exported["files"][0]["name"], "acceptance.docx");
         let downloaded_export = send(
             &app,
             authorized_request(
@@ -553,6 +652,17 @@ mod tests {
         )
         .await;
         assert_eq!(deleted_upload.status(), StatusCode::NO_CONTENT);
+        let deleted_other_upload = send(
+            &app,
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/uploads/{other_upload_id}"))
+                .header(AUTH_HEADER, token.as_str())
+                .body(Body::empty())
+                .expect("build second upload deletion request"),
+        )
+        .await;
+        assert_eq!(deleted_other_upload.status(), StatusCode::NO_CONTENT);
 
         let persisted = AppState::new(temporary.path()).expect("reload persistent state");
         assert!(persisted.auth_token() == token);
@@ -571,6 +681,245 @@ mod tests {
             persisted_document.spec.pages[0].blocks[0].text,
             "Revised by the DocForge editor."
         );
+    }
+
+    #[tokio::test]
+    async fn digitize_job_downloads_searchable_pdf_and_docx_over_http_when_ocr_is_available() {
+        let _pdfium_guard = PDFIUM_TEST_LOCK.lock().await;
+        let required = std::env::var("DOCFORGE_REQUIRE_TESSERACT").is_ok_and(|value| value == "1");
+        let tesseract_available = docforge_core::TesseractCli::new().is_available();
+        let english_data_installed = Command::new("tesseract")
+            .args(["--list-langs"])
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .any(|line| line.trim() == "eng")
+            });
+        let searchable_pdf_font_available = docforge_core::find_cyrillic_font().is_some();
+        if !tesseract_available || !english_data_installed || !searchable_pdf_font_available {
+            if required {
+                panic!(
+                    "Tesseract with eng trained data and a searchable-PDF font is required for this CI test"
+                );
+            }
+            eprintln!(
+                "Skipping HTTP OCR e2e: required Tesseract, eng data, or PDF font is missing"
+            );
+            return;
+        }
+
+        let temporary = tempfile::tempdir().expect("temporary data directory");
+        let state = AppState::new(temporary.path()).expect("initialize state");
+        let token = state.auth_token().to_string();
+        let app = router_with_state(state);
+        let scan = synthetic_ocr_pdf();
+        let upload = upload_pdf(&app, &token, "OCR Acceptance Scan.pdf", &scan).await;
+        assert_eq!(upload["document"]["title"], "OCR Acceptance Scan");
+        let upload_id = upload["upload"]["id"]
+            .as_str()
+            .expect("uploaded scan ID")
+            .to_string();
+
+        let created = send(
+            &app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/jobs")
+                .header(AUTH_HEADER, token.as_str())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "kind": "digitize",
+                        "uploadId": upload_id,
+                        "language": "eng",
+                        "dpi": 200
+                    })
+                    .to_string(),
+                ))
+                .expect("build digitization request"),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        let created_json = json_body(created).await;
+        let job_id = created_json["job"]["id"]
+            .as_str()
+            .expect("digitization job ID")
+            .to_string();
+        let job = wait_for_job(&app, &token, &job_id).await;
+        assert_eq!(job["status"], "done", "digitization job failed: {job}");
+        assert_eq!(
+            job["files"][0]["name"],
+            "ocr-acceptance-scan-searchable.pdf"
+        );
+        assert_eq!(job["files"][1]["name"], "ocr-acceptance-scan.docx");
+
+        let searchable_pdf = send(
+            &app,
+            authorized_request(
+                "GET",
+                &format!("/api/jobs/{job_id}/download?format=pdf"),
+                &token,
+            ),
+        )
+        .await;
+        assert_eq!(searchable_pdf.status(), StatusCode::OK);
+        assert!(searchable_pdf
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/pdf")));
+        let searchable_pdf_bytes = to_bytes(searchable_pdf.into_body(), 16 * 1024 * 1024)
+            .await
+            .expect("read searchable PDF download");
+        assert!(searchable_pdf_bytes.starts_with(b"%PDF"));
+        let searchable_pdf_path = temporary.path().join("downloaded-searchable.pdf");
+        std::fs::write(&searchable_pdf_path, &searchable_pdf_bytes)
+            .expect("write downloaded searchable PDF");
+        let searchable_text = docforge_core::page_texts(&searchable_pdf_path)
+            .expect("read searchable PDF text layer")
+            .into_iter()
+            .map(|page| page.text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            searchable_text.to_ascii_uppercase().contains("OCR"),
+            "searchable PDF has no extractable OCR text: {searchable_text:?}"
+        );
+
+        let docx = send(
+            &app,
+            authorized_request(
+                "GET",
+                &format!("/api/jobs/{job_id}/download?format=docx"),
+                &token,
+            ),
+        )
+        .await;
+        assert_eq!(docx.status(), StatusCode::OK);
+        let docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        assert!(docx
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with(docx_mime)));
+        let docx_bytes = to_bytes(docx.into_body(), 16 * 1024 * 1024)
+            .await
+            .expect("read digitized DOCX download");
+        assert!(docx_bytes.starts_with(b"PK\x03\x04"));
+        let docx_path = temporary.path().join("downloaded-ocr.docx");
+        std::fs::write(&docx_path, &docx_bytes).expect("write downloaded OCR DOCX");
+        let docx_spec = docforge_core::read_docx(&docx_path, "eng").expect("parse digitized DOCX");
+        let docx_text = docx_spec
+            .pages
+            .iter()
+            .flat_map(|page| page.blocks.iter())
+            .map(|block| block.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            docx_text.to_ascii_uppercase().contains("OCR"),
+            "digitized DOCX has no OCR text: {docx_text:?}"
+        );
+
+        let digitized_document_id = job["output"]["documentId"]
+            .as_str()
+            .expect("digitized document ID");
+        let digitized_document = send(
+            &app,
+            authorized_request(
+                "GET",
+                &format!("/api/documents/{digitized_document_id}"),
+                &token,
+            ),
+        )
+        .await;
+        let digitized_document = json_body(digitized_document).await;
+        assert_eq!(
+            digitized_document["document"]["title"],
+            "OCR Acceptance Scan"
+        );
+    }
+
+    #[tokio::test]
+    async fn docx_and_raster_upload_titles_use_original_file_stems() {
+        let temporary = tempfile::tempdir().expect("temporary data directory");
+        let state = AppState::new(temporary.path()).expect("initialize state");
+        let token = state.auth_token().to_string();
+        let app = router_with_state(state);
+
+        let mut source = docforge_core::DocumentSpec::new("Embedded title", "en");
+        let mut page = docforge_core::PageSpec::new(0, 612.0, 792.0);
+        page.blocks.push(docforge_core::Block::new(
+            0,
+            0,
+            docforge_core::BlockKind::Title,
+            "Embedded title",
+            docforge_core::BBox::new(0.1, 0.1, 0.9, 0.2),
+        ));
+        source.pages.push(page);
+        let docx_bytes = docforge_core::write_docx(&source).expect("write DOCX upload fixture");
+        let docx = upload_file(
+            &app,
+            &token,
+            "Quarterly Review.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            &docx_bytes,
+            "en",
+        )
+        .await;
+        assert_eq!(docx["document"]["title"], "Quarterly Review");
+
+        let mut image_bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            16,
+            16,
+            image::Rgb([255, 255, 255]),
+        ))
+        .write_to(&mut image_bytes, image::ImageFormat::Png)
+        .expect("encode PNG upload fixture");
+        let image_bytes = image_bytes.into_inner();
+        let raster = upload_file(
+            &app,
+            &token,
+            "Scanned Receipt.png",
+            "image/png",
+            &image_bytes,
+            "en",
+        )
+        .await;
+        assert_eq!(raster["document"]["title"], "Scanned Receipt");
+    }
+
+    #[tokio::test]
+    async fn local_file_import_preserves_filename_title_for_edit_server() {
+        let _pdfium_guard = PDFIUM_TEST_LOCK.lock().await;
+        let temporary = tempfile::tempdir().expect("temporary edit workspace");
+        let source = temporary.path().join("Research Notes.pdf");
+        std::fs::write(&source, synthetic_pdf()).expect("write local PDF fixture");
+        let state =
+            AppState::new(temporary.path().join("data")).expect("initialize edit workspace");
+        let token = state.auth_token().to_string();
+        let document_id = import_local_file(&state, &source)
+            .await
+            .expect("import local file for the editor");
+        let imported = state
+            .document(&document_id)
+            .await
+            .expect("imported document is stored");
+        assert_eq!(imported.name, "Research Notes.pdf");
+        assert_eq!(imported.title, "Research Notes");
+
+        let app = router_with_state(state);
+        let response = send(
+            &app,
+            authorized_request("GET", &format!("/api/documents/{document_id}"), &token),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response_json = json_body(response).await;
+        assert_eq!(response_json["document"]["title"], "Research Notes");
     }
 
     #[tokio::test]
