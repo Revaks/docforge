@@ -1,13 +1,13 @@
 # DocForge (Rust workspace)
 
-Standalone Cargo workspace для проекта DocForge (рабочее название). Материалы и
+Standalone Cargo workspace DocForge **0.1.3**. Материалы и
 полный план — в `../../materials/` (`PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`).
 Скрытых сетевых вызовов для обработки пользовательских документов нет.
 
 ## Установка
 
 Готовые сборки публикуются в [GitHub Releases](https://github.com/Revaks/docforge/releases):
-Windows x64 MSI (`DocForge-0.1.2-x64.msi`), portable Windows ZIP и Linux
+Windows x64 MSI (`DocForge-0.1.3-x64.msi`), portable Windows ZIP и Linux
 x86_64 tar.gz. MSI устанавливает `docforge.exe` в `Program Files\DocForge` и
 добавляет каталог в системный `PATH`.
 
@@ -24,7 +24,8 @@ cargo build --release --locked -p docforge-cli
   текста и bbox, DOCX reader/writer, EPUB writer, `OcrEngine`/`TesseractCli` и
   модуль `compare` с попараграфным diff, MAD-схожестью изображений и HTML/JSON
   отчётами. OCR поддерживает PDF и растры PNG/JPEG/TIFF/BMP/WebP; изображения
-  сохраняются в `.assets` без перезаписи исходников. `write_searchable_pdf`
+  сохраняются в `.assets` без перезаписи исходников. Перед OCR выполняется
+  коррекция наклона, распознаются таблицы с сеткой и без неё. `write_searchable_pdf`
   встраивает растровые страницы и невидимый Unicode-текст.
 - `crates/docforge-cli` — `inspect`, `convert`, `digitize`, `compare`,
   `epub-check`, `ui` и `edit`. Внешние программы запускаются явно, аргументы не
@@ -71,7 +72,8 @@ docforge epub-check book.epub
 Для каждой страницы создаётся PNG-копия в уникальной папке
 `<output-stem>.assets[-N]`, рядом с результатом. Папка не
 перезаписывает уже существующие файлы и исходники. `PageSpec.image` ссылается на
-эти PNG. PDF рендерится через существующий PDFium `render_page`; DPI по умолчанию
+эти PNG с учётом автоматической коррекции наклона. PDF рендерится через
+существующий PDFium `render_page`; DPI по умолчанию
 200, разрешены значения 1–1200. Языки BCP-47, например `ru,en` или `pl`,
 маппятся в идентификаторы Tesseract (`rus+eng`, `pol` и т. д.). Неизвестный тег
 отклоняется с объяснением; неизвестный язык не подставляется молча.
@@ -80,8 +82,8 @@ docforge epub-check book.epub
 Liberation Sans, Arial/Segoe UI в обычных системных путях; можно задать точный
 путь переменной `DOCFORGE_FONT_PATH`. Если Tesseract/его обучающие данные или
 подходящий шрифт отсутствуют, CLI сообщает причину и возвращает код 2.
-`--to docx` использует существующий `write_docx`; текущий DOCX writer не
-встраивает страницу-растр как картинку, а сохраняет распознанные блоки текста.
+`--to docx` использует `write_docx` и сохраняет редактируемые распознанные
+блоки, нативные таблицы и приблизительную геометрию страницы.
 
 ### `compare`
 
@@ -236,8 +238,9 @@ OCR e2e пропускается локально, если Tesseract или `en
 установлены. Ubuntu CI задаёт `DOCFORGE_REQUIRE_TESSERACT=1`, устанавливает
 обе модели и требует прохода синтетического PDF → render → OCR → searchable PDF
 → PDFium text extraction и DOCX readback. Защищённый server HTTP e2e при тех же
-условиях создаёт digitize job, скачивает searchable PDF/DOCX и проверяет их
-текст; на Windows он пропускается без Tesseract/eng/font. HTTP acceptance также
+условиях создаёт digitize job для наклонённой страницы с обычной и
+бесконтурной таблицами, проверяет коррекцию угла, исходный файл, структуру
+ячеек, searchable PDF, DOCX и EPUB; на Windows он пропускается без Tesseract/eng/font. HTTP acceptance также
 проверяет local-file import для editor, скачивание compare JSON/HTML отчётов и
 имена файлов, сформированные из title. Windows не устанавливает OCR runtime;
 проверка компиляции и оставшиеся тесты выполняются там без этого внешнего
