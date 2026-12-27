@@ -735,7 +735,9 @@
       const w = (cols[cell.column + cell.column_span] - cols[cell.column]) * width;
       const h = (rows[cell.row + cell.row_span] - rows[cell.row]) * height;
       const label = t("editor.cell_aria", { row: cell.row + 1, col: cell.column + 1 });
-      return `<textarea class="ac-cell" data-cell-block="${esc(block.id)}" data-cell-index="${index}" aria-label="${esc(label)}" title="${esc(label)}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;font-size:${Math.min(fontSize, Math.max(8, h / 1.5))}px" spellcheck="false">${esc(values[index])}</textarea>`;
+      const content = grid.borderless ? cell.content_bbox : null;
+      const padding = content ? `padding-left:${Math.max(3, Math.min(w * .85, content.x0 * width - left))}px;padding-top:${Math.max(2, Math.min(h * .65, content.y0 * height - top))}px;` : "";
+      return `<textarea class="ac-cell${grid.borderless ? " ac-cell-borderless" : ""}" data-cell-block="${esc(block.id)}" data-cell-index="${index}" aria-label="${esc(label)}" title="${esc(label)}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;font-size:${Math.min(fontSize, Math.max(8, h / 1.5))}px;${padding}" spellcheck="false">${esc(values[index])}</textarea>`;
     });
     return cellHtml.join("");
   }
@@ -765,6 +767,8 @@
     const blocks = page.blocks || [];
     const hasSource = !!page.image || document.kind === "pdf";
     const originalVisible = state.sourceView && hasSource;
+    const deskewed = Number.isFinite(page.deskew_angle_deg);
+    const hasDeskewedPages = pages.some((item) => Number.isFinite(item.deskew_angle_deg));
     const signature = signatureFor(page, pageIndex);
     const chosen = blocks.find((block) => block.id === state.selectedBlock && block.kind !== "table");
     const chosenFormat = chosen ? blockFormat(chosen) : {};
@@ -821,13 +825,13 @@
           <button class="button small" id="save-document" ${state.saving ? "disabled" : ""}>${esc(t("editor.save"))}</button>
           <button class="button secondary small" id="export-docx">${esc(t("editor.export_docx"))}</button>
           <button class="button secondary small" id="export-pdf">${esc(t("editor.export_pdf"))}</button>
-          ${hasSource ? `<button class="button secondary small" id="export-scan" title="${esc(t("editor.export_scan_help"))}">${esc(t("editor.export_scan"))}</button>` : ""}
+          ${hasSource ? `<button class="button secondary small" id="export-scan" title="${esc(t(hasDeskewedPages ? "editor.export_aligned_scan_help" : "editor.export_scan_help"))}">${esc(t(hasDeskewedPages ? "editor.export_aligned_scan" : "editor.export_scan"))}</button>` : ""}
           <button class="button secondary small" id="export-epub">${esc(t("editor.export_epub"))}</button>
           <button class="button ghost small" id="toggle-revisions" aria-expanded="${state.editorPanelOpen ? "true" : "false"}">${esc(t("editor.revisions"))} <span class="ac-count">${revisions.length}</span></button>
         </div>
       </div>
       <div class="ac-edit-tools">
-        ${hasSource ? `<button class="button secondary small" id="toggle-source" aria-pressed="${originalVisible}">${esc(t(originalVisible ? "editor.show_text" : "editor.show_source"))}</button>` : ""}
+        ${hasSource ? `<button class="button secondary small" id="toggle-source" aria-pressed="${originalVisible}">${esc(t(originalVisible ? "editor.show_text" : deskewed ? "editor.show_aligned_source" : "editor.show_source"))}</button>` : ""}
         <button class="button secondary small" id="format-bold" aria-label="${esc(t("editor.bold"))}" aria-pressed="${!!chosenFormat.bold}" ${chosen && !originalVisible ? "" : "disabled"}><strong>B</strong></button>
         <button class="button secondary small" id="format-italic" aria-label="${esc(t("editor.italic"))}" aria-pressed="${!!chosenFormat.italic}" ${chosen && !originalVisible ? "" : "disabled"}><em>I</em></button>
         <button class="button secondary small" id="ink-draw" aria-pressed="${state.inkMode === "draw"}">✎ ${esc(t("editor.sign"))}</button>
@@ -836,13 +840,14 @@
         <button class="button secondary small" id="ink-larger" ${signature ? "" : "disabled"} aria-label="${esc(t("editor.larger_ink"))}">+ ${esc(t("editor.ink_size"))}</button>
         <button class="button ghost small" id="ink-undo" ${signature ? "" : "disabled"}>${esc(t("editor.undo_stroke"))}</button>
         <button class="button ghost small" id="ink-clear" ${signature ? "" : "disabled"}>${esc(t("editor.clear_ink"))}</button>
-        <span class="help-text" id="ink-hint">${esc(t(state.inkMode === "draw" ? "editor.ink_help" : state.inkMode === "move" ? "editor.ink_move_help" : originalVisible ? "editor.source_help" : "editor.edit_help"))}</span>
+        ${deskewed ? `<span class="help-text" id="deskew-info">${esc(t("editor.deskewed", { angle: Math.abs(page.deskew_angle_deg).toFixed(1) }))}</span>` : ""}
+        <span class="help-text" id="ink-hint">${esc(t(state.inkMode === "draw" ? "editor.ink_help" : state.inkMode === "move" ? "editor.ink_move_help" : originalVisible ? deskewed ? "editor.aligned_source_help" : "editor.source_help" : "editor.edit_help"))}</span>
       </div>
       <div class="ac-body${state.editorPanelOpen ? " panel-open" : ""}">
         <aside class="ac-thumbs" aria-label="${esc(t("editor.pages"))}">${thumbs}</aside>
         <section class="ac-canvas" id="editor-canvas">
           <div class="ac-sheet" data-page="${pageIndex}" style="width:${pageWidthPx.toFixed(1)}px;height:${pageHeightPx.toFixed(1)}px">
-            ${originalVisible ? `<img class="ac-source" src="/api/documents/${esc(document.id)}/pages/${pageIndex}/image" alt="${esc(t("editor.source_image"))}" draggable="false">` : blocksHtml}${emptySheet}
+            ${originalVisible ? `<img class="ac-source" src="/api/documents/${esc(document.id)}/pages/${pageIndex}/image" alt="${esc(t(deskewed ? "editor.show_aligned_source" : "editor.source_image"))}" draggable="false">` : blocksHtml}${emptySheet}
             <svg id="ink-overlay" class="ac-ink ac-ink-${state.inkMode}" viewBox="0 0 ${pointWidth} ${pointHeight}" preserveAspectRatio="none" aria-hidden="true"><g fill="none" stroke="#12254d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inkPaths(signature, pointWidth, pointHeight)}</g></svg>
           </div>
         </section>

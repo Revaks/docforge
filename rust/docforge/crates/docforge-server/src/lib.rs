@@ -221,14 +221,21 @@ mod tests {
     }
 
     fn synthetic_ocr_pdf() -> Vec<u8> {
-        let stream = "BT /F1 40 Tf 1 0 0 1 45 690 Tm (DOCFORGE HTTP OCR TEST 123) Tj ET\n\
+        // A 10° counterclockwise tilt around the PDF page center. The
+        // rasterized document mixes a ruled grid with a borderless grid.
+        let stream = "q 0.984808 0.173648 -0.173648 0.984808 73.416 -47.123 cm\n\
+            BT /F1 34 Tf 1 0 0 1 80 690 Tm (DOCFORGE OCR TEST 123) Tj ET\n\
             1.5 w 50 420 m 560 420 l 560 620 l 50 620 l h S\n\
             50 550 m 560 550 l S 50 485 m 560 485 l S 300 420 m 300 550 l S\n\
             BT /F1 28 Tf 1 0 0 1 70 575 Tm (MERGED HEADER) Tj ET\n\
             BT /F1 28 Tf 1 0 0 1 70 510 Tm (ITEM) Tj ET\n\
             BT /F1 28 Tf 1 0 0 1 350 510 Tm (PRICE) Tj ET\n\
             BT /F1 28 Tf 1 0 0 1 70 445 Tm (PAPER) Tj ET\n\
-            BT /F1 28 Tf 1 0 0 1 350 445 Tm (125) Tj ET\n";
+            BT /F1 28 Tf 1 0 0 1 350 445 Tm (125) Tj ET\n\
+            BT /F1 25 Tf 1 0 0 1 65 330 Tm (NAME) Tj 1 0 0 1 285 330 Tm (QTY) Tj 1 0 0 1 445 330 Tm (COST) Tj ET\n\
+            BT /F1 25 Tf 1 0 0 1 65 280 Tm (INK) Tj 1 0 0 1 285 280 Tm (12) Tj 1 0 0 1 445 280 Tm (55.25) Tj ET\n\
+            BT /F1 25 Tf 1 0 0 1 65 230 Tm (PAPER) Tj 1 0 0 1 445 230 Tm (95.50) Tj ET\n\
+            BT /F1 25 Tf 1 0 0 1 65 180 Tm (FOLDER) Tj 1 0 0 1 285 180 Tm (3) Tj 1 0 0 1 445 180 Tm (12.20) Tj ET\nQ\n";
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
@@ -867,13 +874,33 @@ mod tests {
             digitized_document["document"]["title"],
             "OCR Acceptance Scan"
         );
-        let blocks = digitized_document["document"]["spec"]["pages"][0]["blocks"]
-            .as_array()
+        let page = &digitized_document["document"]["spec"]["pages"][0];
+        let angle = page["deskew_angle_deg"]
+            .as_f64()
+            .expect("deskew angle saved in document");
+        assert!((angle - 10.0).abs() < 0.7, "unexpected correction {angle}");
+        let original_path = digitized_document["document"]["spec"]["meta"]["source_path"]
+            .as_str()
             .unwrap();
-        let table = blocks
+        assert_eq!(
+            std::fs::read(original_path).unwrap(),
+            scan,
+            "source file must remain intact"
+        );
+        let blocks = page["blocks"].as_array().unwrap();
+        let tables = blocks
             .iter()
-            .find_map(|block| block.get("table"))
-            .expect("table recovered from OCR raster");
+            .filter_map(|block| block.get("table"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tables.len(),
+            2,
+            "expected one ruled and one borderless table: {blocks:?}"
+        );
+        let table = tables
+            .iter()
+            .find(|table| table["borderless"] == false)
+            .expect("ruled table recovered from OCR raster");
         let cells = table["cells"].as_array().unwrap();
         assert_eq!(cells.len(), 5);
         assert_eq!(cells[0]["column_span"], 2);
@@ -886,6 +913,22 @@ mod tests {
             .iter()
             .any(|cell| cell["text"].as_str().unwrap().contains("125")));
         assert!(String::from_utf8_lossy(&docx_bytes).contains("w:gridSpan"));
+        let borderless = tables
+            .iter()
+            .find(|table| table["borderless"] == true)
+            .expect("borderless grid recovered");
+        assert_eq!(borderless["columns"].as_array().unwrap().len(), 4);
+        assert_eq!(borderless["rows"].as_array().unwrap().len(), 5);
+        let cells = borderless["cells"].as_array().unwrap();
+        assert_eq!(cells[0]["text"], "NAME");
+        assert_eq!(cells[7]["text"], "");
+        assert!(cells[8]["text"].as_str().unwrap().contains("95"));
+        assert!(cells[8]["content_bbox"]["x0"].is_number());
+        assert!(String::from_utf8_lossy(&docx_bytes).contains("w:top w:val=\"nil\""));
+        let spec: docforge_core::DocumentSpec =
+            serde_json::from_value(digitized_document["document"]["spec"].clone()).unwrap();
+        let epub = docforge_core::write_epub(&spec).unwrap();
+        assert!(String::from_utf8_lossy(&epub).contains("<table class=\"borderless\">"));
     }
 
     #[tokio::test]
@@ -911,6 +954,7 @@ mod tests {
         let id = upload["document"]["id"].as_str().unwrap();
         let mut document = state.document(id).await.unwrap();
         let table = docforge_core::Table {
+            borderless: false,
             columns: vec![0.1, 0.5, 0.9],
             rows: vec![0.1, 0.2, 0.3],
             cells: vec![
@@ -920,6 +964,7 @@ mod tests {
                     row_span: 1,
                     column_span: 2,
                     text: "Header".into(),
+                    content_bbox: None,
                 },
                 docforge_core::TableCell {
                     row: 1,
@@ -927,6 +972,7 @@ mod tests {
                     row_span: 1,
                     column_span: 1,
                     text: "Old".into(),
+                    content_bbox: None,
                 },
                 docforge_core::TableCell {
                     row: 1,
@@ -934,6 +980,7 @@ mod tests {
                     row_span: 1,
                     column_span: 1,
                     text: String::new(),
+                    content_bbox: None,
                 },
             ],
         };

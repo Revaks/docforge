@@ -520,8 +520,8 @@ fn write_paragraph(output: &mut String, block: &Block, positioned: Option<&PageS
                 .expect("writing into a String cannot fail");
         }
         if let Some(page) = positioned {
-            let x = to_twips(block.bbox.x0 * page.width_pt);
-            let y = to_twips(block.bbox.y0 * page.height_pt);
+            let x = offset_twips(block.bbox.x0 * page.width_pt);
+            let y = offset_twips(block.bbox.y0 * page.height_pt);
             let w = to_twips((block.bbox.width() * page.width_pt + 4.0).max(10.0));
             write!(output, r#"<w:framePr w:w="{w}" w:x="{x}" w:y="{y}" w:hAnchor="page" w:vAnchor="page" w:wrap="none" w:hSpace="0" w:vSpace="0"/><w:spacing w:before="0" w:after="0"/>"#).unwrap();
         }
@@ -629,11 +629,20 @@ fn write_grid(output: &mut String, table: &crate::model::Table, page: &PageSpec)
     };
     output.push_str(r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>"#);
     if positioned {
-        let x = to_twips(table.columns[0] * width_pt);
-        let y = to_twips(table.rows[0] * page.height_pt);
+        let x = offset_twips(table.columns[0] * width_pt);
+        let y = offset_twips(table.rows[0] * page.height_pt);
         write!(output, r#"<w:tblpPr w:horzAnchor="page" w:vertAnchor="page" w:tblpX="{x}" w:tblpY="{y}" w:leftFromText="0" w:rightFromText="0" w:topFromText="0" w:bottomFromText="0"/><w:tblW w:w="{}" w:type="dxa"/>"#, to_twips(table_width * scale)).unwrap();
     }
-    output.push_str(r#"<w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>"#);
+    output.push_str("<w:tblBorders>");
+    let style = if table.borderless { "nil" } else { "single" };
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        write!(output, r#"<w:{side} w:val="{style}" w:sz="4"/>"#).unwrap();
+    }
+    output.push_str(r#"</w:tblBorders><w:tblLayout w:type="fixed"/>"#);
+    if table.borderless {
+        output.push_str(r#"<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>"#);
+    }
+    output.push_str("</w:tblPr><w:tblGrid>");
     for pair in table.columns.windows(2) {
         write!(
             output,
@@ -679,9 +688,28 @@ fn write_grid(output: &mut String, table: &crate::model::Table, page: &PageSpec)
                     "<w:vMerge/>"
                 });
             }
+            let font_size = if positioned && table.borderless {
+                cell.content_bbox.map(|content| {
+                    let bbox = table.cell_bbox(cell);
+                    let left = ((content.x0 - bbox.x0) * scale).clamp(0.0, bbox.width() * scale * 0.9);
+                    let top = ((content.y0 - bbox.y0) * page.height_pt).max(0.0);
+                    let lines = cell.text.lines().count().max(1) as f32;
+                    let height = content.height() * page.height_pt / lines;
+                    let characters = cell.text.lines().map(|line| line.chars().count()).max().unwrap_or(1).max(1) as f32;
+                    let fit = ((bbox.x1 - content.x0) * scale).max(1.0) / (characters * 0.54);
+                    let font_size = (height*1.15).min(fit).clamp(7.0,36.0);
+                    write!(output, r#"<w:tcMar><w:top w:w="{}" w:type="dxa"/><w:left w:w="{}" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar>"#, offset_twips((top-font_size*0.12).max(0.0)),offset_twips(left)).unwrap();
+                    font_size
+                })
+            } else {
+                None
+            };
             output.push_str("</w:tcPr><w:p>");
+            if table.borderless {
+                output.push_str(r#"<w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>"#);
+            }
             if row == cell.row {
-                write_run(output, &cell.text, false, false);
+                write_run_sized(output, &cell.text, false, false, font_size);
             }
             output.push_str("</w:p></w:tc>");
         }
@@ -810,6 +838,11 @@ fn attribute_is_false(element: &BytesStart<'_>, key: &[u8]) -> Result<bool, Docx
 
 fn local_name(name: &[u8]) -> &[u8] {
     name.rsplit(|byte| *byte == b':').next().unwrap_or(name)
+}
+
+/// Page coordinates and margins may be zero, unlike physical page sizes.
+fn offset_twips(points: f32) -> u32 {
+    (points.max(0.0) * 20.0).round() as u32
 }
 
 fn to_twips(points: f32) -> u32 {

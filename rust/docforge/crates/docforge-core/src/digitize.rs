@@ -9,6 +9,8 @@ use std::thread;
 use image::{DynamicImage, ImageFormat};
 use thiserror::Error;
 
+use crate::borderless::infer_tables;
+use crate::deskew::deskew;
 use crate::ingest::{page_texts, render_page, IngestError};
 use crate::model::{Block, DocumentSpec, ImageRef, Meta, PageSpec};
 use crate::ocr::{map_tesseract_languages, OcrEngine, OcrError};
@@ -152,6 +154,8 @@ where
                 render_page(&path, page_index, target_width as u16)?
             }
         };
+        let (image, deskew_angle_deg) =
+            deskew(image, &cancelled).ok_or(DigitizeError::Cancelled)?;
         let image_width = image.width();
         let image_height = image.height();
         if image_width == 0 || image_height == 0 {
@@ -173,6 +177,7 @@ where
             image_width,
             image_height,
             raster_path,
+            deskew_angle_deg,
         });
     }
 
@@ -192,6 +197,7 @@ where
             page.image_height,
         ));
         spec_page.blocks = paragraphs;
+        spec_page.deskew_angle_deg = page.deskew_angle_deg;
         document.pages.push(spec_page);
     }
 
@@ -205,6 +211,7 @@ struct RenderedPage {
     image_width: u32,
     image_height: u32,
     raster_path: PathBuf,
+    deskew_angle_deg: Option<f32>,
 }
 
 fn map_ocr_error(error: OcrError) -> DigitizeError {
@@ -232,16 +239,28 @@ fn recognize_layout(
         source,
     })?;
     let layout = ScanLayout::detect(&image);
-    let sparse = if layout.tables.is_empty() {
+    let borderless = infer_tables(&paragraphs, &layout.tables);
+    let sparse = if layout.tables.is_empty() && borderless.is_empty() {
         vec![]
     } else {
-        let path = page.raster_path.with_extension("ocr.png");
-        save_png_exclusive(
-            &DynamicImage::ImageLuma8(layout.without_rules(&image)),
-            &path,
-        )?;
-        let result = engine.recognize_sparse(&path, page.image_width, page.image_height, language);
-        let _ = fs::remove_file(path);
+        let result = if layout.tables.is_empty() {
+            engine.recognize_sparse(
+                &page.raster_path,
+                page.image_width,
+                page.image_height,
+                language,
+            )
+        } else {
+            let path = page.raster_path.with_extension("ocr.png");
+            save_png_exclusive(
+                &DynamicImage::ImageLuma8(layout.without_rules(&image)),
+                &path,
+            )?;
+            let result =
+                engine.recognize_sparse(&path, page.image_width, page.image_height, language);
+            let _ = fs::remove_file(path);
+            result
+        };
         match result {
             Ok(paragraphs) => paragraphs,
             Err(OcrError::Cancelled) => return Err(DigitizeError::Cancelled),
@@ -249,7 +268,9 @@ fn recognize_layout(
             Err(_) => vec![],
         }
     };
-    Ok(build_blocks(page.index, paragraphs, layout.tables, &sparse))
+    let mut tables = layout.tables;
+    tables.extend(borderless);
+    Ok(build_blocks(page.index, paragraphs, tables, &sparse))
 }
 
 fn recognize_rendered_pages<F, C>(

@@ -277,7 +277,10 @@ fn make_page_content(page: &crate::model::PageSpec) -> String {
     for block in &page.blocks {
         if let Some(table) = &block.table {
             for cell in &table.cells {
-                write_text(&cell.text, table.cell_bbox(cell));
+                write_text(
+                    &cell.text,
+                    cell.content_bbox.unwrap_or_else(|| table.cell_bbox(cell)),
+                );
             }
         } else {
             write_text(&block.text, block.bbox);

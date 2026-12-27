@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! DocForge: общая модель, PDF-ingest и базовые конвертеры документов.
+mod borderless;
 pub mod compare;
+mod deskew;
 pub mod digitize;
 pub mod docx;
 pub mod epub;

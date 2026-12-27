@@ -80,6 +80,9 @@ pub struct Table {
     pub columns: Vec<f32>,
     pub rows: Vec<f32>,
     pub cells: Vec<TableCell>,
+    /// A table inferred from text alignment without visible ruling.
+    #[serde(default)]
+    pub borderless: bool,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TableCell {
@@ -88,6 +91,10 @@ pub struct TableCell {
     pub row_span: usize,
     pub column_span: usize,
     pub text: String,
+    /// Original text bounds within an inferred borderless cell. Kept when the
+    /// cell is edited so exports preserve its position in the whitespace grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_bbox: Option<BBox>,
 }
 impl Table {
     pub fn cell_bbox(&self, cell: &TableCell) -> BBox {
@@ -194,6 +201,9 @@ pub struct PageSpec {
     pub height_pt: f32,
     pub blocks: Vec<Block>,
     pub image: Option<ImageRef>,
+    /// Clockwise rotation applied to align a scanned page, in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deskew_angle_deg: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Signature>,
 }
@@ -205,6 +215,7 @@ impl PageSpec {
             height_pt,
             blocks: vec![],
             image: None,
+            deskew_angle_deg: None,
             signature: None,
         }
     }
@@ -287,6 +298,22 @@ mod tests {
             "images/page.png"
         );
     }
+    #[test]
+    fn previous_table_and_page_json_remain_readable() {
+        let table: Table = serde_json::from_value(serde_json::json!({
+            "columns":[0.1,0.9], "rows":[0.2,0.8],
+            "cells":[{"row":0,"column":0,"row_span":1,"column_span":1,"text":"Old"}]
+        }))
+        .unwrap();
+        assert!(!table.borderless);
+        assert!(table.cells[0].content_bbox.is_none());
+        let page: PageSpec = serde_json::from_value(serde_json::json!({
+            "index":0,"width_pt":595,"height_pt":842,"blocks":[],"image":null
+        }))
+        .unwrap();
+        assert!(page.deskew_angle_deg.is_none());
+    }
+
     #[test]
     fn json_roundtrip_is_stable() {
         let d = sample();

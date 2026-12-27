@@ -258,6 +258,7 @@ fn grid(hs: &[Rule], vs: &[Rule], width: u32, height: u32) -> Option<Table> {
                 row_span,
                 column_span,
                 text: String::new(),
+                content_bbox: None,
             });
         } else {
             // Damaged borders may produce non-rectangular regions; keep those slots separate.
@@ -267,6 +268,7 @@ fn grid(hs: &[Rule], vs: &[Rule], width: u32, height: u32) -> Option<Table> {
                 row_span: 1,
                 column_span: 1,
                 text: String::new(),
+                content_bbox: None,
             }));
         }
     }
@@ -278,6 +280,7 @@ fn grid(hs: &[Rule], vs: &[Rule], width: u32, height: u32) -> Option<Table> {
         columns: xs.iter().map(|&x| x as f32 / width as f32).collect(),
         rows: ys.iter().map(|&y| y as f32 / height as f32).collect(),
         cells,
+        borderless: false,
     })
 }
 
@@ -410,7 +413,18 @@ pub(crate) fn build_blocks(
             } else {
                 &primary
             };
-            table.cells[index].text = text_for_cell(best);
+            let cell = &mut table.cells[index];
+            cell.text = text_for_cell(best);
+            if table.borderless {
+                cell.content_bbox = best.iter().map(|word| word.bbox).reduce(|a, b| {
+                    BBox::new(
+                        a.x0.min(b.x0),
+                        a.y0.min(b.y0),
+                        a.x1.max(b.x1),
+                        a.y1.max(b.y1),
+                    )
+                });
+            }
         }
         let bbox = BBox::new(
             table.columns[0],
@@ -437,8 +451,26 @@ pub(crate) fn build_blocks(
         if words.is_empty() || outside.len() == words.len() {
             push_paragraph(&mut blocks, page, paragraph);
         } else {
+            // Removing a table can leave text above and below it in the same
+            // Tesseract paragraph. Keep those as independent page rectangles.
+            let mut segment = Vec::new();
+            let mut previous_line = None;
             for part in group_ocr_words(&outside) {
-                push_paragraph(&mut blocks, page, part);
+                for line in part.lines {
+                    if previous_line.is_some_and(|number| line.line_num > number + 1) {
+                        for paragraph in group_ocr_words(&segment) {
+                            push_paragraph(&mut blocks, page, paragraph);
+                        }
+                        segment.clear();
+                    }
+                    previous_line = Some(line.line_num);
+                    segment.extend(line.words);
+                }
+                for paragraph in group_ocr_words(&segment) {
+                    push_paragraph(&mut blocks, page, paragraph);
+                }
+                segment.clear();
+                previous_line = None;
             }
         }
     }

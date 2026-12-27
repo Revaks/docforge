@@ -259,7 +259,11 @@ fn formatted_text(block: &Block) -> String {
 }
 
 fn grid_xhtml(table: &crate::model::Table) -> String {
-    let mut result = String::from("<table><tbody>\n");
+    let mut result = String::from(if table.borderless {
+        "<table class=\"borderless\"><tbody>\n"
+    } else {
+        "<table><tbody>\n"
+    });
     for row in 0..table.rows.len() - 1 {
         result.push_str("<tr>");
         for cell in table.cells.iter().filter(|cell| cell.row == row) {
@@ -597,6 +601,7 @@ body { font-family: serif; line-height: 1.5; margin: 0 5%; }\n\
  .caption, .footnote { font-size: .85em; color: #444; }\n\
  table { border-collapse: collapse; width: 100%; margin: 1em 0; }\n\
  td { border: 1px solid #999; padding: .3em .5em; }\n\
+ table.borderless td { border: none; }\n\
  ul { margin: 0 0 .8em 1.2em; }\n";
 
 #[cfg(test)]
