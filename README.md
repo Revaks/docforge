@@ -5,7 +5,7 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 сравнением документов и веб-редактором. Всё работает локально: сервер слушает только
 `127.0.0.1`, документы не отправляются в облако.
 
-Текущая версия — [**0.1.3**](https://github.com/Revaks/docforge/releases/tag/v0.1.3) (2026-12-27). [История изменений](CHANGELOG.md).
+Текущая версия — [**0.1.4**](https://github.com/Revaks/docforge/releases/tag/v0.1.4) (2026-12-27). [История изменений](CHANGELOG.md).
 
 ## Возможности
 
@@ -25,6 +25,15 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
   страницы, автосохранение, история ревизий и рукописная подпись мышью.
 - **CLI**: `inspect`, `convert`, `digitize`, `compare`, `epub-check`, `ui`, `edit`.
 
+## Что нового в 0.1.4
+
+- Исправлено обрезание заголовков, абзацев и текста в ячейках редактора.
+  Размер шрифта подбирается с учётом геометрии блока и масштаба страницы.
+- Длинный текст доступен через прокрутку и расширение поля при редактировании.
+- Панели инструментов и навигация по страницам остаются видимыми при прокрутке листа.
+- Добавлена браузерная регрессия для компактных заголовков, длинных абзацев,
+  ячеек, масштабирования и автосохранения.
+
 ## Что нового в 0.1.3
 
 - OCR распознаёт таблицы с видимой сеткой и без неё, пустые ячейки,
@@ -38,13 +47,13 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 
 ## Установка
 
-Готовые сборки доступны на [странице релиза v0.1.3](https://github.com/Revaks/docforge/releases/tag/v0.1.3).
+Готовые сборки доступны на [странице релиза v0.1.4](https://github.com/Revaks/docforge/releases/tag/v0.1.4).
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64, установщик | [DocForge-0.1.3-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.1.3/DocForge-0.1.3-x64.msi) |
-| Windows x64, портативная версия | [docforge-0.1.3-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.1.3/docforge-0.1.3-x86_64-pc-windows-msvc.zip) |
-| Linux x86_64 | [docforge-0.1.3-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.1.3/docforge-0.1.3-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows x64, установщик | [DocForge-0.1.4-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.1.4/DocForge-0.1.4-x64.msi) |
+| Windows x64, портативная версия | [docforge-0.1.4-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.1.4/docforge-0.1.4-x86_64-pc-windows-msvc.zip) |
+| Linux x86_64 | [docforge-0.1.4-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.1.4/docforge-0.1.4-x86_64-unknown-linux-gnu.tar.gz) |
 
 ### Windows (x64)
 
@@ -58,10 +67,16 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 ### Linux (x86_64)
 
 ```sh
-tar -xzf docforge-0.1.3-x86_64-unknown-linux-gnu.tar.gz
-./docforge --version
-./docforge ui
+tar -xzf docforge-0.1.4-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 docforge "$HOME/.local/bin/docforge"
+docforge --version
+docforge ui
 ```
+
+Каталог `~/.local/bin` должен входить в `PATH`. При обновлении остановите
+запущенный сервер, замените бинарник приведённой командой `install` и снова
+запустите `docforge ui` из прежнего рабочего каталога. Для явного выбора каталога
+документов используйте `docforge ui --data-dir /путь/к/docforge-data`.
 
 ### Сборка из исходников
 
@@ -107,7 +122,9 @@ docforge epub-check book.epub
 2. В разделе «Оцифровка» загрузите PDF или изображение, укажите языки
    (`ru,en` для русско-английских документов) и разрешение. Запустите OCR.
 3. После завершения задачи нажмите «Открыть документ OCR». Редактируйте текст
-   и отдельные ячейки. Пунктирные границы обозначают ячейки таблиц без сетки.
+   и отдельные ячейки. Редактор подбирает размер шрифта, чтобы содержимое
+   помещалось в блоке. При необходимости нажмите на поле для просмотра длинной
+   правки. Пунктирные границы обозначают ячейки таблиц без сетки.
 4. Чтобы сверить распознанный текст, переключитесь на «Исходную страницу»
    или «Выровненный скан». Для рукописной подписи нажмите «Подписать от руки»,
    нарисуйте подпись мышью, при необходимости переместите или измените её размер.
