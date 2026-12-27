@@ -361,7 +361,7 @@
     const activeCount = activeJobCount();
     document.title = `${pageInfo.title} — DocForge`;
     app.innerHTML = `
-      <div class="app-shell">
+      <div class="app-shell${state.page === "editor" && state.currentDocument ? " app-shell-editor" : ""}">
         <aside class="sidebar${state.mobileNavOpen ? " open" : ""}" id="sidebar">
           <a class="brand" href="#convert"><span class="brand-mark small">D</span><span class="brand-copy"><strong>DocForge</strong><span>${esc(t("brand.tagline"))}</span></span></a>
           <div class="nav-label">${esc(t("nav.workspace"))}</div>
@@ -737,7 +737,9 @@
       const label = t("editor.cell_aria", { row: cell.row + 1, col: cell.column + 1 });
       const content = grid.borderless ? cell.content_bbox : null;
       const padding = content ? `padding-left:${Math.max(3, Math.min(w * .85, content.x0 * width - left))}px;padding-top:${Math.max(2, Math.min(h * .65, content.y0 * height - top))}px;` : "";
-      return `<textarea class="ac-cell${grid.borderless ? " ac-cell-borderless" : ""}" data-cell-block="${esc(block.id)}" data-cell-index="${index}" aria-label="${esc(label)}" title="${esc(label)}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;font-size:${Math.min(fontSize, Math.max(8, h / 1.5))}px;${padding}" spellcheck="false">${esc(values[index])}</textarea>`;
+      const maxFont = Math.min(fontSize, Math.max(5, h / 1.2));
+      return `<textarea class="ac-cell${grid.borderless ? " ac-cell-borderless" : ""}" data-cell-block="${esc(block.id)}" data-cell-index="${index}" data-layout-height="${h}" data-max-font="${maxFont}" aria-label="${esc(label)}" title="${esc(label)}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;font-size:${maxFont}px;${padding}" spellcheck="false">
+${esc(values[index])}</textarea>`;
     });
     return cellHtml.join("");
   }
@@ -746,8 +748,53 @@
     const base = 10.5 * (96 / 72) * (zoom / 100);
     if (kind === "title") return base * 1.65;
     if (kind === "heading") return base * 1.3;
-    if (kind === "caption" || kind === "footnote") return Math.max(8, base * 0.82);
+    if (kind === "caption" || kind === "footnote") return base * 0.82;
     return base;
+  }
+
+  // PDF bounding boxes describe visible glyphs; a textarea uses complete line
+  // boxes and padding. Fit with the browser's real font metrics so long
+  // paragraphs and narrow headings remain visible at every page size and zoom.
+  function fitEditorField(field) {
+    const height = Number(field.dataset.layoutHeight);
+    const maxFont = Number(field.dataset.maxFont);
+    if (!(height > 0) || !(maxFont > 0)) return;
+    field.style.height = `${height}px`;
+    field.classList.remove("ac-field-overflow");
+    const minFont = Math.min(maxFont, Math.max(3, 7 * state.editorZoom / 100));
+    const fits = (size) => {
+      field.style.fontSize = `${size}px`;
+      return field.scrollHeight <= field.clientHeight && field.scrollWidth <= field.clientWidth;
+    };
+    let overflow = false;
+    if (!fits(maxFont)) {
+      if (!fits(minFont)) {
+        overflow = true;
+      } else {
+        let low = minFont;
+        let high = maxFont;
+        // Largest readable size that fits the original block rectangle.
+        for (let i = 0; i < 9 && high - low > 0.05; i++) {
+          const mid = (low + high) / 2;
+          if (fits(mid)) low = mid;
+          else high = mid;
+        }
+        fits(low);
+      }
+    }
+    // Exceptionally dense or edited content stays accessible by scrolling and
+    // expands on focus instead of silently vanishing at a fixed field height.
+    field.classList.toggle("ac-field-overflow", overflow);
+    field.title = overflow ? `${field.dataset.baseTitle} · ${t("editor.overflow_help")}` : field.dataset.baseTitle;
+    field.scrollTop = 0;
+    field.scrollLeft = 0;
+  }
+
+  function expandEditorField(field) {
+    const height = Number(field.dataset.layoutHeight);
+    const maxHeight = Math.max(height, window.innerHeight * 0.65);
+    const borderHeight = field.offsetHeight - field.clientHeight;
+    field.style.height = `${Math.min(maxHeight, Math.max(height, field.scrollHeight + borderHeight))}px`;
   }
 
   function renderEditor() {
@@ -786,12 +833,13 @@
       const y1 = Math.max(y0, Math.min(1, Number(box.y1 ?? 1)));
       const left = x0 * pageWidthPx;
       const top = y0 * pageHeightPx;
-      const minWidth = Math.max(30, (x1 - x0) * pageWidthPx);
-      const minHeight = Math.max(16, (y1 - y0) * pageHeightPx);
+      const zoomFactor = zoom / 100;
+      const width = Math.max(1, Math.min(pageWidthPx - left, Math.max(10, 12 * zoomFactor, (x1 - x0) * pageWidthPx + 4 * zoomFactor)));
+      const height = Math.max(1, Math.min(pageHeightPx - top, Math.max(10, 12 * zoomFactor, (y1 - y0) * pageHeightPx + 4 * zoomFactor)));
       const fontSize = blockFontSize(block.kind, zoom);
-      const width = Math.min(pageWidthPx - left, minWidth + 4);
       const { bold, italic } = blockFormat(block);
-      return `<textarea class="ac-block ac-kind-${esc(block.kind || "paragraph")}" spellcheck="false" data-block-id="${esc(block.id)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id)}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${minHeight.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px;${bold ? "font-weight:bold;" : ""}${italic ? "font-style:italic;" : ""}">${esc(blockDraft(block))}</textarea>`;
+      return `<textarea class="ac-block ac-kind-${esc(block.kind || "paragraph")}" spellcheck="false" data-block-id="${esc(block.id)}" data-layout-height="${height.toFixed(1)}" data-max-font="${fontSize.toFixed(1)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id)}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${height.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px;${bold ? "font-weight:bold;" : ""}${italic ? "font-style:italic;" : ""}">
+${esc(blockDraft(block))}</textarea>`;
     }).join("");
     const emptySheet = blocks.length || originalVisible ? "" : `<div class="ac-empty-sheet">${emptyState("▤", t("editor.no_text_layer"), t("editor.no_text_layer_desc"))}</div>`;
     const thumbs = pages.map((item, index) => {
@@ -1047,14 +1095,11 @@
       markEditorDirty();
     }));
     document.querySelectorAll(".ac-block, .ac-cell").forEach((element) => {
-      element.addEventListener("focus", () => {
-        element.style.setProperty("--base-height", element.style.height);
-        element.style.height = `${Math.max(element.clientHeight, element.scrollHeight + 4)}px`;
-      });
-      element.addEventListener("input", () => {
-        element.style.height = `${Math.max(element.clientHeight, element.scrollHeight + 4)}px`;
-      });
-      element.addEventListener("blur", () => { element.style.height = element.style.getPropertyValue("--base-height"); });
+      element.dataset.baseTitle = element.title;
+      fitEditorField(element);
+      element.addEventListener("focus", () => expandEditorField(element));
+      element.addEventListener("input", () => expandEditorField(element));
+      element.addEventListener("blur", () => fitEditorField(element));
     });
     document.querySelectorAll("[data-block-id]").forEach((input) => input.addEventListener("focus", () => {
       state.selectedBlock = input.dataset.blockId;
@@ -1071,7 +1116,12 @@
         const format = blockFormat(block); const updated = {...format, [style]: !format[style]};
         state.formatDrafts.set(block.id, { ...state.formatDrafts.get(block.id), [style]: updated[style] });
         const field = document.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
-        if (field) { field.style.fontWeight = updated.bold ? "bold" : "normal"; field.style.fontStyle = updated.italic ? "italic" : "normal"; }
+        if (field) {
+          field.style.fontWeight = updated.bold ? "bold" : "normal";
+          field.style.fontStyle = updated.italic ? "italic" : "normal";
+          if (document.activeElement === field) expandEditorField(field);
+          else fitEditorField(field);
+        }
         refreshFormatButtons(); markEditorDirty();
       });
     }
