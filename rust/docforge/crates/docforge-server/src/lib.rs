@@ -221,7 +221,14 @@ mod tests {
     }
 
     fn synthetic_ocr_pdf() -> Vec<u8> {
-        let stream = "BT /F1 40 Tf 1 0 0 1 45 690 Tm (DOCFORGE HTTP OCR TEST 123) Tj ET\n";
+        let stream = "BT /F1 40 Tf 1 0 0 1 45 690 Tm (DOCFORGE HTTP OCR TEST 123) Tj ET\n\
+            1.5 w 50 420 m 560 420 l 560 620 l 50 620 l h S\n\
+            50 550 m 560 550 l S 50 485 m 560 485 l S 300 420 m 300 550 l S\n\
+            BT /F1 28 Tf 1 0 0 1 70 575 Tm (MERGED HEADER) Tj ET\n\
+            BT /F1 28 Tf 1 0 0 1 70 510 Tm (ITEM) Tj ET\n\
+            BT /F1 28 Tf 1 0 0 1 350 510 Tm (PRICE) Tj ET\n\
+            BT /F1 28 Tf 1 0 0 1 70 445 Tm (PAPER) Tj ET\n\
+            BT /F1 28 Tf 1 0 0 1 350 445 Tm (125) Tj ET\n";
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
@@ -860,6 +867,188 @@ mod tests {
             digitized_document["document"]["title"],
             "OCR Acceptance Scan"
         );
+        let blocks = digitized_document["document"]["spec"]["pages"][0]["blocks"]
+            .as_array()
+            .unwrap();
+        let table = blocks
+            .iter()
+            .find_map(|block| block.get("table"))
+            .expect("table recovered from OCR raster");
+        let cells = table["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 5);
+        assert_eq!(cells[0]["column_span"], 2);
+        assert!(cells[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_uppercase()
+            .contains("MERGED HEADER"));
+        assert!(cells
+            .iter()
+            .any(|cell| cell["text"].as_str().unwrap().contains("125")));
+        assert!(String::from_utf8_lossy(&docx_bytes).contains("w:gridSpan"));
+    }
+
+    #[tokio::test]
+    async fn editor_cell_and_signature_updates_persist_and_export() {
+        let _pdfium_guard = PDFIUM_TEST_LOCK.lock().await;
+        let temporary = tempfile::tempdir().unwrap();
+        let state = AppState::new(temporary.path()).unwrap();
+        let token = state.auth_token().to_string();
+        let app = router_with_state(state.clone());
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(600, 800, image::Rgb([255; 3])))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let upload = upload_file(
+            &app,
+            &token,
+            "form.png",
+            "image/png",
+            &png.into_inner(),
+            "en",
+        )
+        .await;
+        let id = upload["document"]["id"].as_str().unwrap();
+        let mut document = state.document(id).await.unwrap();
+        let table = docforge_core::Table {
+            columns: vec![0.1, 0.5, 0.9],
+            rows: vec![0.1, 0.2, 0.3],
+            cells: vec![
+                docforge_core::TableCell {
+                    row: 0,
+                    column: 0,
+                    row_span: 1,
+                    column_span: 2,
+                    text: "Header".into(),
+                },
+                docforge_core::TableCell {
+                    row: 1,
+                    column: 0,
+                    row_span: 1,
+                    column_span: 1,
+                    text: "Old".into(),
+                },
+                docforge_core::TableCell {
+                    row: 1,
+                    column: 1,
+                    row_span: 1,
+                    column_span: 1,
+                    text: String::new(),
+                },
+            ],
+        };
+        let mut block = docforge_core::Block::new(
+            0,
+            0,
+            docforge_core::BlockKind::Table,
+            table.text(),
+            docforge_core::BBox::new(0.1, 0.1, 0.9, 0.3),
+        );
+        block.table = Some(table);
+        document.spec.pages[0].blocks.push(block);
+        state.save_document(document).await.unwrap();
+        let uri = format!("/api/documents/{id}");
+        let patch = |body: Value| {
+            Request::builder()
+                .method("PATCH")
+                .uri(&uri)
+                .header(AUTH_HEADER, &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let signature = json!({"strokes":[[{"x":0.6,"y":0.7},{"x":0.8,"y":0.7}]]});
+        let invalid = send(
+            &app,
+            patch(json!({"signatures":[{"page":0,"signature":{"strokes":[[{"x":5,"y":0.7}]]}}]})),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        let response = send(&app,patch(json!({"edits":[{"blockId":"p0-b000","cells":["Header","Updated\nvalue","Empty filled"]}], "signatures":[{"page":0,"signature":signature}]}))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = json_body(response).await;
+        assert_eq!(response["applied"], 2);
+        assert_eq!(
+            response["document"]["spec"]["pages"][0]["blocks"][0]["table"]["cells"][1]["text"],
+            "Updated\nvalue"
+        );
+        let revision = state.revisions(id).await;
+        assert_eq!(revision.len(), 1);
+        assert!(revision[0].snapshot.spec.pages[0].signature.is_none());
+        let reopened = AppState::new(temporary.path()).unwrap();
+        let saved = reopened.document(id).await.unwrap();
+        assert!(saved.spec.pages[0].signature.as_ref().unwrap().is_valid());
+        assert!(saved.spec.pages[0].blocks[0].text.contains("Updated value"));
+        let source = send(
+            &app,
+            authorized_request("GET", &format!("{uri}/pages/0/image"), &token),
+        )
+        .await;
+        assert_eq!(source.status(), StatusCode::OK);
+        for (format, extension) in [("docx", "docx"), ("epub", "epub"), ("pdf_scan", "pdf")] {
+            if format == "pdf_scan" && docforge_core::find_cyrillic_font().is_none() {
+                continue;
+            }
+            let response = send(
+                &app,
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("{uri}/export"))
+                    .header(AUTH_HEADER, &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"format":format}).to_string()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+            let job = json_body(response).await;
+            let job_id = job["job"]["id"].as_str().unwrap();
+            assert_eq!(wait_for_job(&app, &token, job_id).await["status"], "done");
+            let response = send(
+                &app,
+                authorized_request(
+                    "GET",
+                    &format!("/api/jobs/{job_id}/download?format={extension}"),
+                    &token,
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
+                .await
+                .unwrap();
+            if format == "pdf_scan" {
+                let path = temporary.path().join("signed.pdf");
+                std::fs::write(&path, &bytes).unwrap();
+                let image = docforge_core::render_page(&path, 0, 600).unwrap().to_rgb8();
+                assert!(
+                    image.get_pixel(420, 560)[0] < 100,
+                    "signature should be visible at its page coordinates"
+                );
+            } else {
+                let archive = String::from_utf8_lossy(&bytes);
+                assert!(archive.contains("Updated"));
+                assert!(archive.contains(if format == "docx" {
+                    "word/media/ink1.png"
+                } else {
+                    "chapter-001-ink.png"
+                }));
+                assert!(archive.contains(if format == "docx" {
+                    "w:gridSpan"
+                } else {
+                    "colspan=\"2\""
+                }));
+            }
+        }
+        let response = send(
+            &app,
+            patch(json!({"signatures":[{"page":0,"signature":null}]})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(state.document(id).await.unwrap().spec.pages[0]
+            .signature
+            .is_none());
     }
 
     #[tokio::test]

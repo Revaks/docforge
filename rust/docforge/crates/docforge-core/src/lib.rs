@@ -8,7 +8,9 @@ pub mod extract;
 pub mod ingest;
 pub mod model;
 pub mod ocr;
+mod scan_layout;
 pub mod searchable_pdf;
+mod signature;
 pub use compare::{
     compare_documents, compare_page_images, compare_pdf_pages, image_similarity, load_raster_page,
     paragraph_similarity, render_html_report, CompareError, ComparisonReport, DiffEntry, DiffOp,
@@ -20,7 +22,8 @@ pub use epub::{write_epub, EpubError};
 pub use extract::{document_from_page_texts, extract_pdf};
 pub use ingest::{page_count, page_texts, render_page, IngestError, PageText, TextItem};
 pub use model::{
-    BBox, Block, BlockKind, DocumentSpec, ImageRef, Meta, PageSpec, Span, FORMAT_VERSION,
+    BBox, Block, BlockKind, DocumentSpec, ImageRef, InkPoint, Meta, PageSpec, Signature, Span,
+    Table, TableCell, FORMAT_VERSION,
 };
 pub use ocr::{
     group_ocr_words, map_tesseract_languages, parse_tesseract_tsv, OcrEngine, OcrError, OcrLine,

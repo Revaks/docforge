@@ -69,6 +69,70 @@ pub struct Block {
     pub text: String,
     pub spans: Vec<Span>,
     pub bbox: BBox,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<Table>,
+}
+
+/// Grid edges are normalized page coordinates. Each cell covers a rectangular
+/// range of grid slots, including merged cells and empty cells.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Table {
+    pub columns: Vec<f32>,
+    pub rows: Vec<f32>,
+    pub cells: Vec<TableCell>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableCell {
+    pub row: usize,
+    pub column: usize,
+    pub row_span: usize,
+    pub column_span: usize,
+    pub text: String,
+}
+impl Table {
+    pub fn cell_bbox(&self, cell: &TableCell) -> BBox {
+        BBox::new(
+            self.columns[cell.column],
+            self.rows[cell.row],
+            self.columns[cell.column + cell.column_span],
+            self.rows[cell.row + cell.row_span],
+        )
+    }
+    pub fn text(&self) -> String {
+        let mut rows = vec![vec![String::new(); self.columns.len() - 1]; self.rows.len() - 1];
+        for cell in &self.cells {
+            rows[cell.row][cell.column] = cell.text.replace(['\n', '\r', '\t'], " ");
+        }
+        rows.iter()
+            .map(|row| row.join("\t"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Freehand ink on one page. Points use normalized page coordinates so zoom
+/// and display resolution do not affect the saved drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct InkPoint {
+    pub x: f32,
+    pub y: f32,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Signature {
+    pub strokes: Vec<Vec<InkPoint>>,
+}
+impl Signature {
+    pub fn is_valid(&self) -> bool {
+        !self.strokes.is_empty()
+            && self.strokes.len() <= 200
+            && self.strokes.iter().map(Vec::len).sum::<usize>() <= 20_000
+            && self.strokes.iter().all(|stroke| {
+                !stroke.is_empty()
+                    && stroke
+                        .iter()
+                        .all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y))
+            })
+    }
 }
 impl Block {
     pub fn stable_id(page_index: usize, ordinal: usize) -> String {
@@ -88,6 +152,7 @@ impl Block {
             spans: vec![Span::plain(text.clone())],
             text,
             bbox,
+            table: None,
         }
     }
 }
@@ -129,6 +194,8 @@ pub struct PageSpec {
     pub height_pt: f32,
     pub blocks: Vec<Block>,
     pub image: Option<ImageRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
 }
 impl PageSpec {
     pub fn new(index: usize, width_pt: f32, height_pt: f32) -> Self {
@@ -138,6 +205,7 @@ impl PageSpec {
             height_pt,
             blocks: vec![],
             image: None,
+            signature: None,
         }
     }
 }

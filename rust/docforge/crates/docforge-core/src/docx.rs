@@ -51,7 +51,7 @@ pub enum DocxError {
 
 #[derive(Debug)]
 struct ZipEntry {
-    name: &'static str,
+    name: String,
     content: Vec<u8>,
 }
 
@@ -400,55 +400,110 @@ pub fn write_docx(document: &DocumentSpec) -> Result<Vec<u8>, DocxError> {
     let mut document_xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"\n\
-         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\n\
+         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
+         xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
+         xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\n\
          <w:body>\n",
     );
-    for block in document.pages.iter().flat_map(|page| &page.blocks) {
-        if block.kind == BlockKind::Table {
-            write_table(&mut document_xml, &block.text);
-        } else {
-            write_paragraph(&mut document_xml, block);
+    let mut media = Vec::new();
+    let mut relationships = String::new();
+    let paginated = document
+        .pages
+        .iter()
+        .any(|page| page.image.is_some() || page.signature.is_some());
+    for (index, page) in document.pages.iter().enumerate() {
+        if paginated && index > 0 {
+            let previous = &document.pages[index - 1];
+            document_xml.push_str("<w:p><w:pPr>");
+            write_section(
+                &mut document_xml,
+                previous.width_pt,
+                previous.height_pt,
+                true,
+            );
+            document_xml.push_str("</w:pPr></w:p>");
+        }
+        if let Some((bbox, png)) = crate::signature::png(page) {
+            let id = index + 1;
+            write_signature(&mut document_xml, page, bbox, id);
+            write!(relationships, "<Relationship Id=\"rIdInk{id}\" Type=\"{OFFICE_REL}/image\" Target=\"media/ink{id}.png\"/>").unwrap();
+            media.push(ZipEntry {
+                name: format!("word/media/ink{id}.png"),
+                content: png,
+            });
+        }
+        for block in &page.blocks {
+            if let Some(table) = &block.table {
+                write_grid(&mut document_xml, table, page);
+            } else if block.kind == BlockKind::Table {
+                write_table(&mut document_xml, &block.text);
+            } else {
+                write_paragraph(
+                    &mut document_xml,
+                    block,
+                    page.image.is_some().then_some(page),
+                );
+            }
         }
     }
-    let width_twips = to_twips(width_pt);
-    let height_twips = to_twips(height_pt);
-    writeln!(
-        &mut document_xml,
-        "<w:sectPr><w:pgSz w:w=\"{width_twips}\" w:h=\"{height_twips}\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
-    )
-    .expect("writing into a String cannot fail");
+    let (width_pt, height_pt) = if paginated {
+        document
+            .pages
+            .last()
+            .map(|p| (p.width_pt, p.height_pt))
+            .unwrap_or((width_pt, height_pt))
+    } else {
+        (width_pt, height_pt)
+    };
+    write_section(&mut document_xml, width_pt, height_pt, false);
     document_xml.push_str("</w:body></w:document>");
 
-    let entries = [
+    let mut entries = vec![
         ZipEntry {
-            name: CONTENT_TYPES,
+            name: CONTENT_TYPES.into(),
             content: content_types_xml().into_bytes(),
         },
         ZipEntry {
-            name: "_rels/.rels",
+            name: "_rels/.rels".into(),
             content: root_relationships_xml().into_bytes(),
         },
         ZipEntry {
-            name: DOCUMENT_XML,
+            name: DOCUMENT_XML.into(),
             content: document_xml.into_bytes(),
         },
         ZipEntry {
-            name: "word/styles.xml",
+            name: "word/styles.xml".into(),
             content: styles_xml().into_bytes(),
         },
         ZipEntry {
-            name: "word/numbering.xml",
+            name: "word/numbering.xml".into(),
             content: numbering_xml().into_bytes(),
         },
         ZipEntry {
-            name: "word/_rels/document.xml.rels",
-            content: document_relationships_xml().into_bytes(),
+            name: "word/_rels/document.xml.rels".into(),
+            content: document_relationships_xml()
+                .replace(
+                    "</Relationships>",
+                    &format!("{relationships}</Relationships>"),
+                )
+                .into_bytes(),
         },
     ];
+    entries.extend(media);
     write_store_archive(&entries)
 }
 
-fn write_paragraph(output: &mut String, block: &Block) {
+fn write_section(output: &mut String, width_pt: f32, height_pt: f32, next_page: bool) {
+    let (width, height) = (to_twips(width_pt), to_twips(height_pt));
+    output.push_str("<w:sectPr>");
+    if next_page {
+        output.push_str("<w:type w:val=\"nextPage\"/>");
+    }
+    write!(output, r#"<w:pgSz w:w="{width}" w:h="{height}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#).unwrap();
+}
+
+fn write_paragraph(output: &mut String, block: &Block, positioned: Option<&PageSpec>) {
     output.push_str("<w:p>");
     let style = match block.kind {
         BlockKind::Title => Some("Title"),
@@ -458,11 +513,17 @@ fn write_paragraph(output: &mut String, block: &Block) {
         BlockKind::Footnote => Some("FootnoteText"),
         _ => None,
     };
-    if style.is_some() || block.kind == BlockKind::List {
+    if style.is_some() || block.kind == BlockKind::List || positioned.is_some() {
         output.push_str("<w:pPr>");
         if let Some(style) = style {
             write!(output, "<w:pStyle w:val=\"{style}\"/>")
                 .expect("writing into a String cannot fail");
+        }
+        if let Some(page) = positioned {
+            let x = to_twips(block.bbox.x0 * page.width_pt);
+            let y = to_twips(block.bbox.y0 * page.height_pt);
+            let w = to_twips((block.bbox.width() * page.width_pt + 4.0).max(10.0));
+            write!(output, r#"<w:framePr w:w="{w}" w:x="{x}" w:y="{y}" w:hAnchor="page" w:vAnchor="page" w:wrap="none" w:hSpace="0" w:vSpace="0"/><w:spacing w:before="0" w:after="0"/>"#).unwrap();
         }
         if block.kind == BlockKind::List {
             output.push_str("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>");
@@ -470,6 +531,20 @@ fn write_paragraph(output: &mut String, block: &Block) {
         output.push_str("</w:pPr>");
     }
 
+    let font_size = positioned.map(|page| {
+        let lines = block.text.lines().count().max(1) as f32;
+        let longest = block
+            .text
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        let fit = (block.bbox.width() * page.width_pt + 4.0) / (longest * 0.54);
+        (block.bbox.height() * page.height_pt / lines * 1.15)
+            .min(fit)
+            .clamp(7.0, 36.0)
+    });
     let spans_match = block
         .spans
         .iter()
@@ -478,23 +553,36 @@ fn write_paragraph(output: &mut String, block: &Block) {
         == block.text;
     if spans_match && !block.spans.is_empty() {
         for span in &block.spans {
-            write_run(output, &span.text, span.bold, span.italic);
+            write_run_sized(output, &span.text, span.bold, span.italic, font_size);
         }
     } else {
-        write_run(output, &block.text, false, false);
+        write_run_sized(output, &block.text, false, false, font_size);
     }
     output.push_str("</w:p>\n");
 }
 
 fn write_run(output: &mut String, text: &str, bold: bool, italic: bool) {
+    write_run_sized(output, text, bold, italic, None);
+}
+
+fn write_run_sized(
+    output: &mut String,
+    text: &str,
+    bold: bool,
+    italic: bool,
+    font_size: Option<f32>,
+) {
     output.push_str("<w:r>");
-    if bold || italic {
+    if bold || italic || font_size.is_some() {
         output.push_str("<w:rPr>");
         if bold {
             output.push_str("<w:b/>");
         }
         if italic {
             output.push_str("<w:i/>");
+        }
+        if let Some(size) = font_size {
+            write!(output, r#"<w:sz w:val="{}"/>"#, (size * 2.0).round() as u32).unwrap();
         }
         output.push_str("</w:rPr>");
     }
@@ -529,6 +617,88 @@ fn write_text_node(output: &mut String, text: &str) {
     output.push_str("</w:t>");
 }
 
+fn write_grid(output: &mut String, table: &crate::model::Table, page: &PageSpec) {
+    let width_pt = page.width_pt;
+    let positioned = page.image.is_some();
+    let available = (width_pt - 144.0).max(36.0);
+    let table_width = table.columns.last().unwrap() - table.columns[0];
+    let scale = if positioned {
+        width_pt
+    } else {
+        available.min(width_pt * table_width) / table_width
+    };
+    output.push_str(r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>"#);
+    if positioned {
+        let x = to_twips(table.columns[0] * width_pt);
+        let y = to_twips(table.rows[0] * page.height_pt);
+        write!(output, r#"<w:tblpPr w:horzAnchor="page" w:vertAnchor="page" w:tblpX="{x}" w:tblpY="{y}" w:leftFromText="0" w:rightFromText="0" w:topFromText="0" w:bottomFromText="0"/><w:tblW w:w="{}" w:type="dxa"/>"#, to_twips(table_width * scale)).unwrap();
+    }
+    output.push_str(r#"<w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>"#);
+    for pair in table.columns.windows(2) {
+        write!(
+            output,
+            r#"<w:gridCol w:w="{}"/>"#,
+            to_twips((pair[1] - pair[0]) * scale)
+        )
+        .unwrap();
+    }
+    output.push_str("</w:tblGrid>");
+    for row in 0..table.rows.len() - 1 {
+        output.push_str("<w:tr>");
+        if positioned {
+            let height = to_twips((table.rows[row + 1] - table.rows[row]) * page.height_pt);
+            write!(
+                output,
+                r#"<w:trPr><w:trHeight w:val="{height}" w:hRule="atLeast"/></w:trPr>"#
+            )
+            .unwrap();
+        }
+        let mut cells = table
+            .cells
+            .iter()
+            .filter(|cell| row >= cell.row && row < cell.row + cell.row_span)
+            .collect::<Vec<_>>();
+        cells.sort_by_key(|cell| cell.column);
+        for cell in cells {
+            let width = to_twips(
+                (table.columns[cell.column + cell.column_span] - table.columns[cell.column])
+                    * scale,
+            );
+            write!(
+                output,
+                r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>"#
+            )
+            .unwrap();
+            if cell.column_span > 1 {
+                write!(output, r#"<w:gridSpan w:val="{}"/>"#, cell.column_span).unwrap();
+            }
+            if cell.row_span > 1 {
+                output.push_str(if row == cell.row {
+                    r#"<w:vMerge w:val="restart"/>"#
+                } else {
+                    "<w:vMerge/>"
+                });
+            }
+            output.push_str("</w:tcPr><w:p>");
+            if row == cell.row {
+                write_run(output, &cell.text, false, false);
+            }
+            output.push_str("</w:p></w:tc>");
+        }
+        output.push_str("</w:tr>");
+    }
+    output.push_str("</w:tbl>\n");
+}
+
+fn write_signature(output: &mut String, page: &PageSpec, bbox: BBox, id: usize) {
+    let emu = |pt: f32| (pt * 12700.0).round() as u64;
+    let x = emu(bbox.x0 * page.width_pt);
+    let y = emu(bbox.y0 * page.height_pt);
+    let cx = emu(bbox.width() * page.width_pt);
+    let cy = emu(bbox.height() * page.height_pt);
+    write!(output, r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="1" w:lineRule="exact"/></w:pPr><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{y}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="{id}" name="Signature {id}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Signature {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdInk{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#).unwrap();
+}
+
 fn write_table(output: &mut String, text: &str) {
     output.push_str("<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/></w:tblPr>");
     for row in text.lines() {
@@ -549,6 +719,7 @@ fn content_types_xml() -> String {
          <Types xmlns=\"{CT_NS}\">\n\
          <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n\
          <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n\
+         <Default Extension=\"png\" ContentType=\"image/png\"/>\n\
          <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n\
          <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\n\
          <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\n\
@@ -959,7 +1130,7 @@ mod tests {
     fn rejects_invalid_and_missing_document_parts() {
         assert!(read_docx_bytes(Path::new("bad.docx"), b"not a zip", "und").is_err());
         let archive = write_store_archive(&[ZipEntry {
-            name: "word/styles.xml",
+            name: "word/styles.xml".into(),
             content: b"<styles/>".to_vec(),
         }])
         .unwrap();

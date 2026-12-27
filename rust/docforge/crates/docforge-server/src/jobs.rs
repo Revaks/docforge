@@ -212,6 +212,35 @@ fn generate_export(
                 mime: "application/epub+zip".to_string(),
             })
             .map_err(|error| error.to_string()),
+        "pdf_scan" => {
+            let mut spec = document.spec.clone();
+            fs::create_dir_all(work_dir).map_err(|e| e.to_string())?;
+            for (index, page) in spec.pages.iter_mut().enumerate() {
+                if page.image.is_none() {
+                    let source = spec
+                        .meta
+                        .source_path
+                        .as_ref()
+                        .filter(|_| document.kind == "pdf")
+                        .ok_or("No source scan for this page")?;
+                    let raster =
+                        render_page(Path::new(source), index, 1800).map_err(|e| e.to_string())?;
+                    let path = work_dir.join(format!("source-{index}.png"));
+                    raster.save(&path).map_err(|e| e.to_string())?;
+                    page.image = Some(docforge_core::ImageRef::new(
+                        path.to_string_lossy(),
+                        raster.width(),
+                        raster.height(),
+                    ));
+                }
+            }
+            let bytes = write_searchable_pdf(&spec).map_err(|e| e.to_string())?;
+            Ok(GeneratedFile {
+                name: format!("{slug}-scan.pdf"),
+                bytes,
+                mime: "application/pdf".to_string(),
+            })
+        }
         "pdf" => {
             let docx = write_docx(&document.spec).map_err(|error| error.to_string())?;
             let bytes = convert_docx_to_pdf(&docx, work_dir)?;

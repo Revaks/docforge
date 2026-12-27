@@ -175,6 +175,8 @@ pub fn find_cyrillic_font() -> Option<PathBuf> {
         PathBuf::from("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
         PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
         PathBuf::from("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+        PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf"),
         PathBuf::from("/usr/share/fonts/truetype/noto/NotoSansCyrillic-Regular.ttf"),
         PathBuf::from("/usr/local/share/fonts/DejaVuSans.ttf"),
         PathBuf::from("/System/Library/Fonts/Supplemental/Arial.ttf"),
@@ -248,18 +250,17 @@ fn make_page_content(page: &crate::model::PageSpec) -> String {
         "q\n{:.3} 0 0 {:.3} 0 0 cm\n/Im0 Do\nQ\n",
         page.width_pt, page.height_pt
     );
-    for block in &page.blocks {
-        let lines: Vec<&str> = block
-            .text
+    let mut write_text = |text: &str, bbox: crate::model::BBox| {
+        let lines: Vec<&str> = text
             .lines()
             .filter(|line| !line.trim().is_empty())
             .collect();
         if lines.is_empty() {
-            continue;
+            return;
         }
-        let x = block.bbox.x0.clamp(0.0, 1.0) * page.width_pt;
-        let normalized_top = block.bbox.y0.clamp(0.0, 1.0);
-        let normalized_bottom = block.bbox.y1.clamp(normalized_top, 1.0);
+        let x = bbox.x0.clamp(0.0, 1.0) * page.width_pt;
+        let normalized_top = bbox.y0.clamp(0.0, 1.0);
+        let normalized_bottom = bbox.y1.clamp(normalized_top, 1.0);
         let block_height = (normalized_bottom - normalized_top) * page.height_pt;
         let line_height = (block_height / lines.len() as f32).max(1.0);
         let font_size = (line_height * 0.78).clamp(1.0, 72.0);
@@ -272,6 +273,35 @@ fn make_page_content(page: &crate::model::PageSpec) -> String {
                  <{encoded_text}> Tj\nET\n"
             ));
         }
+    };
+    for block in &page.blocks {
+        if let Some(table) = &block.table {
+            for cell in &table.cells {
+                write_text(&cell.text, table.cell_bbox(cell));
+            }
+        } else {
+            write_text(&block.text, block.bbox);
+        }
+    }
+    if let Some(signature) = page.signature.as_ref().filter(|s| s.is_valid()) {
+        content.push_str("q\n0.07 0.15 0.30 RG\n1.5 w\n1 J\n1 j\n");
+        for stroke in &signature.strokes {
+            let first = stroke[0];
+            let point =
+                |p: crate::model::InkPoint| (p.x * page.width_pt, (1.0 - p.y) * page.height_pt);
+            let (x, y) = point(first);
+            writeln!(content, "{x:.3} {y:.3} m").unwrap();
+            for p in stroke
+                .iter()
+                .skip(1)
+                .chain((stroke.len() == 1).then_some(&first))
+            {
+                let (x, y) = point(*p);
+                writeln!(content, "{x:.3} {y:.3} l").unwrap();
+            }
+            content.push_str("S\n");
+        }
+        content.push_str("Q\n");
     }
     content
 }

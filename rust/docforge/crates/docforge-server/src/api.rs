@@ -10,7 +10,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{middleware, Json, Router};
-use docforge_core::{load_raster_page, DocumentSpec, ImageRef, Meta, PageSpec};
+use docforge_core::{load_raster_page, DocumentSpec, ImageRef, Meta, PageSpec, Signature};
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,6 +37,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/uploads/{id}", delete(delete_upload))
         .route("/documents", get(list_documents))
         .route("/documents/{id}", get(get_document).patch(patch_document))
+        .route("/documents/{id}/pages/{page}/image", get(document_image))
         .route("/documents/{id}/revisions", get(list_revisions))
         .route("/documents/{id}/revisions/{revision_id}", get(get_revision))
         .route("/documents/{id}/export", post(export_document))
@@ -831,11 +832,72 @@ async fn get_document(
     Ok(Json(json!({ "document": document })))
 }
 
+async fn document_image(
+    State(state): State<AppState>,
+    RoutePath((id, index)): RoutePath<(String, usize)>,
+) -> ApiResult<Response> {
+    validate_id(&id).map_err(|_| ApiError::not_found("document not found"))?;
+    let document = state
+        .document(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found("document not found"))?;
+    let page = document
+        .spec
+        .pages
+        .get(index)
+        .ok_or_else(|| ApiError::not_found("page not found"))?;
+    let path = page
+        .image
+        .as_ref()
+        .map(|image| image.path.clone())
+        .or_else(|| {
+            if document.kind == "pdf" {
+                document.spec.meta.source_path.clone()
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| ApiError::not_found("no source image"))?;
+    let is_pdf = page.image.is_none();
+    let path =
+        std::fs::canonicalize(path).map_err(|_| ApiError::not_found("source image not found"))?;
+    if !path.starts_with(state.data_dir()) {
+        return Err(ApiError::not_found("source image not found"));
+    }
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let image = if is_pdf {
+            docforge_core::render_page(&path, index, 1400).map_err(|e| e.to_string())?
+        } else {
+            load_raster_page(&path).map_err(|e| e.to_string())?
+        };
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .resize(1600, 2200, image::imageops::FilterType::Triangle)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        Ok(bytes.into_inner())
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)?;
+    Ok(([(CONTENT_TYPE, "image/png")], bytes).into_response())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlockEdit {
     block_id: String,
-    text: String,
+    text: Option<String>,
+    cells: Option<Vec<String>>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignatureEdit {
+    page: usize,
+    signature: Option<Signature>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -843,6 +905,8 @@ struct BlockEdit {
 struct PatchDocumentRequest {
     #[serde(default)]
     edits: Vec<BlockEdit>,
+    #[serde(default)]
+    signatures: Vec<SignatureEdit>,
     title: Option<String>,
     note: Option<String>,
 }
@@ -864,6 +928,7 @@ async fn patch_document(
     if body.edits.len() > 10_000 {
         return Err(ApiError::bad_request("too many block edits"));
     }
+    let _edit_guard = state.inner.document_edits.lock().await;
     let old = state
         .document(&id)
         .await
@@ -872,11 +937,17 @@ async fn patch_document(
     let mut applied = 0_usize;
     let mut seen = std::collections::HashSet::new();
     for edit in body.edits {
-        if edit.text.len() > MAX_TEXT_BYTES
-            || edit
-                .text
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r'))
+        let valid_text = |text: &str| {
+            text.len() <= MAX_TEXT_BYTES
+                && !text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        };
+        if edit.text.as_ref().is_some_and(|text| !valid_text(text))
+            || edit.cells.as_ref().is_some_and(|cells| {
+                cells.iter().any(|text| !valid_text(text))
+                    || cells.iter().map(String::len).sum::<usize>() > MAX_TEXT_BYTES
+            })
         {
             return Err(ApiError::bad_request(
                 "block text is too large or contains unsupported control characters",
@@ -892,9 +963,71 @@ async fn patch_document(
             .flat_map(|page| page.blocks.iter_mut())
             .find(|block| block.id == edit.block_id)
             .ok_or_else(|| ApiError::bad_request(format!("unknown blockId: {}", edit.block_id)))?;
-        if block.text != edit.text {
-            block.text = edit.text.clone();
-            block.spans = vec![docforge_core::Span::plain(edit.text)];
+        let before = block.clone();
+        if let Some(table) = &mut block.table {
+            if let Some(cells) = edit.cells {
+                if cells.len() != table.cells.len() {
+                    return Err(ApiError::bad_request("cell count must match the table"));
+                }
+                for (cell, text) in table.cells.iter_mut().zip(cells) {
+                    cell.text = text;
+                }
+            } else if let Some(text) = edit.text {
+                if text != block.text {
+                    return Err(ApiError::bad_request("edit structured tables by cell"));
+                }
+            }
+            block.text = table.text();
+        } else {
+            if edit.cells.is_some() {
+                return Err(ApiError::bad_request("block is not a structured table"));
+            }
+            if let Some(text) = edit.text {
+                block.text = text;
+            }
+        }
+        if block.text != before.text || edit.bold.is_some() || edit.italic.is_some() {
+            let uniform_bold =
+                !before.spans.is_empty() && before.spans.iter().all(|span| span.bold);
+            let uniform_italic =
+                !before.spans.is_empty() && before.spans.iter().all(|span| span.italic);
+            if block.text == before.text && !block.spans.is_empty() {
+                for span in &mut block.spans {
+                    if let Some(bold) = edit.bold {
+                        span.bold = bold;
+                    }
+                    if let Some(italic) = edit.italic {
+                        span.italic = italic;
+                    }
+                }
+            } else {
+                let mut span = docforge_core::Span::plain(block.text.clone());
+                span.bold = edit.bold.unwrap_or(uniform_bold);
+                span.italic = edit.italic.unwrap_or(uniform_italic);
+                block.spans = vec![span];
+            }
+        }
+        if *block != before {
+            applied += 1;
+        }
+    }
+    let mut seen_pages = std::collections::HashSet::new();
+    for edit in body.signatures {
+        if !seen_pages.insert(edit.page)
+            || edit
+                .signature
+                .as_ref()
+                .is_some_and(|signature| !signature.is_valid())
+        {
+            return Err(ApiError::bad_request("invalid signature or duplicate page"));
+        }
+        let page = updated
+            .spec
+            .pages
+            .get_mut(edit.page)
+            .ok_or_else(|| ApiError::bad_request("unknown signature page"))?;
+        if page.signature != edit.signature {
+            page.signature = edit.signature;
             applied += 1;
         }
     }
@@ -1017,8 +1150,10 @@ async fn export_document(
     if state.document(&id).await.is_none() {
         return Err(ApiError::not_found("document not found"));
     }
-    if !matches!(body.format.as_str(), "docx" | "pdf" | "epub") {
-        return Err(ApiError::bad_request("format must be docx, pdf or epub"));
+    if !matches!(body.format.as_str(), "docx" | "pdf" | "epub" | "pdf_scan") {
+        return Err(ApiError::bad_request(
+            "format must be docx, pdf, pdf_scan or epub",
+        ));
     }
     let job = jobs::enqueue(
         state,

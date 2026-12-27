@@ -341,3 +341,19 @@ progress::-moz-progress-bar { border-radius: 99px; background: var(--teal); }
   .ac-thumb-sheet { width: 64px; }
   .ac-side-panel { max-height: none; border-left: 0; border-top: 1px solid var(--line); }
 }
+
+/* Document fields retain page geometry and expand for long edits on focus. */
+.ac-edit-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: #f7fafc; }
+.ac-edit-tools [aria-pressed="true"] { background: #dcedff; border-color: #2d86d4; color: #155e9b; }
+.ac-edit-tools .help-text { flex: 1 1 230px; }
+.ac-sheet { overflow: visible; }
+.ac-block, .ac-cell { box-sizing: border-box; resize: none; overflow: hidden; }
+.ac-cell { position: absolute; padding: 3px 4px; background: #fff; color: #172536; border: 1px solid #8799aa; font-family: Georgia, "Times New Roman", serif; line-height: 1.25; border-radius: 0; }
+.ac-cell:hover { background: #eef6ff; }
+.ac-cell:focus { z-index: 4; outline: 2px solid #2d86d4; background: #fff; overflow: auto; }
+.ac-source, .ac-ink { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ac-source { object-fit: fill; user-select: none; }
+.ac-ink { z-index: 5; pointer-events: none; }
+.ac-ink-draw, .ac-ink-move { pointer-events: auto; touch-action: none; }
+.ac-ink-draw { cursor: crosshair; }
+.ac-ink-move { cursor: move; }

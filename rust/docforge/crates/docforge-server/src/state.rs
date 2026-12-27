@@ -470,6 +470,7 @@ pub struct AppState {
 pub(crate) struct AppInner {
     pub(crate) store: DataStore,
     pub(crate) token: String,
+    pub(crate) document_edits: Mutex<()>,
     pub(crate) documents: RwLock<HashMap<String, DocumentRecord>>,
     pub(crate) uploads: RwLock<HashMap<String, UploadRecord>>,
     pub(crate) jobs: RwLock<HashMap<String, JobRecord>>,
@@ -503,6 +504,7 @@ impl AppState {
             inner: Arc::new(AppInner {
                 store,
                 token,
+                document_edits: Mutex::new(()),
                 documents: RwLock::new(documents),
                 uploads: RwLock::new(uploads),
                 jobs: RwLock::new(jobs),

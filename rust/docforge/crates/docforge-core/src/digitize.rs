@@ -10,8 +10,9 @@ use image::{DynamicImage, ImageFormat};
 use thiserror::Error;
 
 use crate::ingest::{page_texts, render_page, IngestError};
-use crate::model::{Block, BlockKind, DocumentSpec, ImageRef, Meta, PageSpec};
-use crate::ocr::{map_tesseract_languages, OcrEngine, OcrError, OcrParagraph};
+use crate::model::{Block, DocumentSpec, ImageRef, Meta, PageSpec};
+use crate::ocr::{map_tesseract_languages, OcrEngine, OcrError};
+use crate::scan_layout::{build_blocks, ScanLayout};
 
 pub const DEFAULT_DPI: u16 = 200;
 const MAX_DPI: u16 = 1200;
@@ -190,19 +191,7 @@ where
             page.image_width,
             page.image_height,
         ));
-        for (ordinal, paragraph) in paragraphs.into_iter().enumerate() {
-            let text = paragraph.text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            spec_page.blocks.push(Block::new(
-                page.index,
-                ordinal,
-                BlockKind::Paragraph,
-                text,
-                paragraph.bbox,
-            ));
-        }
+        spec_page.blocks = paragraphs;
         document.pages.push(spec_page);
     }
 
@@ -225,13 +214,51 @@ fn map_ocr_error(error: OcrError) -> DigitizeError {
     }
 }
 
+fn recognize_layout(
+    page: &RenderedPage,
+    language: &str,
+    engine: &dyn OcrEngine,
+) -> Result<Vec<Block>, DigitizeError> {
+    let paragraphs = engine
+        .recognize(
+            &page.raster_path,
+            page.image_width,
+            page.image_height,
+            language,
+        )
+        .map_err(map_ocr_error)?;
+    let image = image::open(&page.raster_path).map_err(|source| DigitizeError::Image {
+        path: page.raster_path.clone(),
+        source,
+    })?;
+    let layout = ScanLayout::detect(&image);
+    let sparse = if layout.tables.is_empty() {
+        vec![]
+    } else {
+        let path = page.raster_path.with_extension("ocr.png");
+        save_png_exclusive(
+            &DynamicImage::ImageLuma8(layout.without_rules(&image)),
+            &path,
+        )?;
+        let result = engine.recognize_sparse(&path, page.image_width, page.image_height, language);
+        let _ = fs::remove_file(path);
+        match result {
+            Ok(paragraphs) => paragraphs,
+            Err(OcrError::Cancelled) => return Err(DigitizeError::Cancelled),
+            // Keep the original result if the optional second pass fails.
+            Err(_) => vec![],
+        }
+    };
+    Ok(build_blocks(page.index, paragraphs, layout.tables, &sparse))
+}
+
 fn recognize_rendered_pages<F, C>(
     rendered: &[RenderedPage],
     language: &str,
     engine: &dyn OcrEngine,
     mut on_progress: F,
     cancelled: &C,
-) -> Result<Vec<Vec<OcrParagraph>>, DigitizeError>
+) -> Result<Vec<Vec<Block>>, DigitizeError>
 where
     F: FnMut(usize, usize) + Send,
     C: Fn() -> bool + Sync,
@@ -252,14 +279,7 @@ where
             if cancelled() {
                 return Err(DigitizeError::Cancelled);
             }
-            let paragraphs = engine
-                .recognize(
-                    &page.raster_path,
-                    page.image_width,
-                    page.image_height,
-                    language,
-                )
-                .map_err(map_ocr_error)?;
+            let paragraphs = recognize_layout(page, language, engine)?;
             recognized.push(paragraphs);
             on_progress(index + 1, total);
         }
@@ -269,7 +289,7 @@ where
     let progress = Mutex::new(on_progress);
     let results = (0..total)
         .map(|_| Mutex::new(None))
-        .collect::<Vec<Mutex<Option<Result<Vec<OcrParagraph>, DigitizeError>>>>>();
+        .collect::<Vec<Mutex<Option<Result<Vec<Block>, DigitizeError>>>>>();
     let next = AtomicUsize::new(0);
     let completed = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
@@ -285,14 +305,7 @@ where
                     break;
                 }
                 let page = &rendered[index];
-                let result = engine
-                    .recognize(
-                        &page.raster_path,
-                        page.image_width,
-                        page.image_height,
-                        language,
-                    )
-                    .map_err(map_ocr_error);
+                let result = recognize_layout(page, language, engine);
                 let failed = result.is_err();
                 if let Ok(mut slot) = results[index].lock() {
                     *slot = Some(result);

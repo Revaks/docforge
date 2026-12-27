@@ -3,7 +3,7 @@
 //! Keeping the archive uncompressed avoids another runtime dependency and is
 //! valid EPUB: the required `mimetype` entry is first and stored without
 //! compression. The generated package contains XHTML, navigation, metadata and
-//! a stylesheet; embedded images are not supported yet.
+//! a stylesheet and optional signature images.
 
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -52,6 +52,7 @@ struct Chapter {
     file_name: String,
     title: String,
     content: String,
+    signature: Option<Vec<u8>>,
 }
 
 /// Builds an EPUB 3 archive from a [`DocumentSpec`].
@@ -95,6 +96,12 @@ pub fn write_epub(document: &DocumentSpec) -> Result<Vec<u8>, EpubError> {
     });
 
     for chapter in &chapters {
+        if let Some(signature) = &chapter.signature {
+            entries.push(ZipEntry {
+                name: format!("OEBPS/{}-ink.png", chapter.id),
+                content: signature.clone(),
+            });
+        }
         entries.push(ZipEntry {
             name: format!("OEBPS/{}", chapter.file_name),
             content: chapter_xhtml(chapter, language).into_bytes(),
@@ -111,6 +118,7 @@ fn build_chapters(document: &DocumentSpec, fallback_title: &str) -> Vec<Chapter>
             file_name: "chapter-001.xhtml".to_string(),
             title: fallback_title.to_string(),
             content: "<p>Документ не содержит страниц.</p>".to_string(),
+            signature: None,
         }];
     }
 
@@ -128,18 +136,23 @@ fn build_chapters(document: &DocumentSpec, fallback_title: &str) -> Vec<Chapter>
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Страница {}", page.index + 1));
             let content = blocks_xhtml(&page.blocks);
-            let content = if content.trim().is_empty() {
+            let mut content = if content.trim().is_empty() {
                 "<p>Страница не содержит текста.</p>".to_string()
             } else {
                 content
             };
             let number = ordinal + 1;
+            let signature = crate::signature::png(page).map(|(bbox, png)| {
+                write!(content, r#"<p><img src="chapter-{number:03}-ink.png" alt="Signature" style="width:{:.2}%; margin-left:{:.2}%;"/></p>"#, bbox.width()*100.0,bbox.x0*100.0).unwrap();
+                png
+            });
 
             Chapter {
                 id: format!("chapter-{number:03}"),
                 file_name: format!("chapter-{number:03}.xhtml"),
                 title,
                 content,
+                signature,
             }
         })
         .collect()
@@ -156,7 +169,7 @@ fn blocks_xhtml(blocks: &[Block]) -> String {
                 in_list = true;
             }
             result.push_str("<li>");
-            result.push_str(&escaped_inline_text(&block.text));
+            result.push_str(&formatted_text(block));
             result.push_str("</li>\n");
             continue;
         }
@@ -166,7 +179,7 @@ fn blocks_xhtml(blocks: &[Block]) -> String {
             in_list = false;
         }
 
-        let text = escaped_inline_text(&block.text);
+        let text = formatted_text(block);
         match block.kind {
             BlockKind::Title => {
                 result.push_str("<h1>");
@@ -183,7 +196,13 @@ fn blocks_xhtml(blocks: &[Block]) -> String {
                 result.push_str(&text);
                 result.push_str("</blockquote>\n");
             }
-            BlockKind::Table => result.push_str(&table_xhtml(&block.text)),
+            BlockKind::Table => {
+                if let Some(table) = &block.table {
+                    result.push_str(&grid_xhtml(table));
+                } else {
+                    result.push_str(&table_xhtml(&block.text));
+                }
+            }
             BlockKind::Figure | BlockKind::Caption => {
                 result.push_str("<p class=\"caption\">");
                 result.push_str(&text);
@@ -206,6 +225,56 @@ fn blocks_xhtml(blocks: &[Block]) -> String {
         result.push_str("</ul>\n");
     }
 
+    result
+}
+
+fn formatted_text(block: &Block) -> String {
+    if block.spans.is_empty()
+        || block
+            .spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<String>()
+            != block.text
+    {
+        return escaped_inline_text(&block.text);
+    }
+    let mut result = String::new();
+    for span in &block.spans {
+        if span.bold {
+            result.push_str("<strong>");
+        }
+        if span.italic {
+            result.push_str("<em>");
+        }
+        result.push_str(&escaped_inline_text(&span.text));
+        if span.italic {
+            result.push_str("</em>");
+        }
+        if span.bold {
+            result.push_str("</strong>");
+        }
+    }
+    result
+}
+
+fn grid_xhtml(table: &crate::model::Table) -> String {
+    let mut result = String::from("<table><tbody>\n");
+    for row in 0..table.rows.len() - 1 {
+        result.push_str("<tr>");
+        for cell in table.cells.iter().filter(|cell| cell.row == row) {
+            write!(
+                result,
+                r#"<td rowspan="{}" colspan="{}">{}</td>"#,
+                cell.row_span,
+                cell.column_span,
+                escaped_inline_text(&cell.text)
+            )
+            .unwrap();
+        }
+        result.push_str("</tr>\n");
+    }
+    result.push_str("</tbody></table>\n");
     result
 }
 
@@ -267,6 +336,14 @@ fn package_xml(
     )
     .expect("writing into a String cannot fail");
     for chapter in chapters {
+        if chapter.signature.is_some() {
+            writeln!(
+                result,
+                r#"<item id="{}-ink" href="{}-ink.png" media-type="image/png"/>"#,
+                chapter.id, chapter.id
+            )
+            .unwrap();
+        }
         writeln!(
             &mut result,
             "<item id=\"{}\" href=\"{}\" media-type=\"application/xhtml+xml\"/>",

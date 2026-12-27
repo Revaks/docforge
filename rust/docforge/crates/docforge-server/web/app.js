@@ -19,6 +19,12 @@
     editorPanelOpen: false,
     revisions: [],
     draft: new Map(),
+    signatureDrafts: new Map(),
+    formatDrafts: new Map(),
+    selectedBlock: null,
+    sourceView: false,
+    inkMode: "off",
+    savePromise: null,
     dirty: false,
     saving: false,
     autosaveTimer: null,
@@ -678,10 +684,60 @@
     return Math.max(0, Math.min(pages.length - 1, Number(state.editorPage || 0)));
   }
 
-  function readBlockText(element) {
-    if (!element) return "";
-    if (element.tagName === "TEXTAREA") return element.value;
-    return String(element.innerText ?? element.textContent ?? "").replace(/\u00a0/g, " ");
+  function displayGrid(block) {
+    if (block.table) return block.table;
+    if (block.kind !== "table") return null;
+    const values = blockDraft(block).split("\n").map((row) => row.split("\t"));
+    const columns = values.reduce((max, row) => Math.max(max, row.length), 1);
+    if (columns * values.length > 10000) return null;
+    const box = block.bbox;
+    return {
+      columns: Array.from({length: columns + 1}, (_, i) => box.x0 + (box.x1 - box.x0) * i / columns),
+      rows: Array.from({length: values.length + 1}, (_, i) => box.y0 + (box.y1 - box.y0) * i / values.length),
+      cells: values.flatMap((row, r) => Array.from({length: columns}, (_, c) => ({row:r, column:c, row_span:1, column_span:1, text:row[c] ?? ""}))),
+    };
+  }
+
+  function tableCells(block) {
+    if (!block.table) return displayGrid(block).cells.map((cell) => cell.text);
+    return state.draft.get(block.id) ?? block.table.cells.map((cell) => cell.text);
+  }
+
+  function blockFormat(block) {
+    return {
+      bold: !!block.spans?.length && block.spans.every((span) => span.bold),
+      italic: !!block.spans?.length && block.spans.every((span) => span.italic),
+      ...state.formatDrafts.get(block.id),
+    };
+  }
+
+  function signatureFor(page, index) {
+    return state.signatureDrafts.has(index) ? state.signatureDrafts.get(index) : page.signature ?? null;
+  }
+
+  function inkPaths(signature, width, height) {
+    return (signature?.strokes || []).map((stroke) => {
+      if (!stroke.length) return "";
+      const points = (stroke.length === 1 ? [stroke[0], stroke[0]] : stroke)
+        .map((point) => `${Number(point.x) * width} ${Number(point.y) * height}`);
+      return `<path d="M ${points.join(" L ")}"/>`;
+    }).join("");
+  }
+
+  function renderGrid(block, width, height, fontSize) {
+    const grid = displayGrid(block);
+    const values = tableCells(block);
+    const cols = grid.columns;
+    const rows = grid.rows;
+    const cellHtml = grid.cells.map((cell, index) => {
+      const left = cols[cell.column] * width;
+      const top = rows[cell.row] * height;
+      const w = (cols[cell.column + cell.column_span] - cols[cell.column]) * width;
+      const h = (rows[cell.row + cell.row_span] - rows[cell.row]) * height;
+      const label = t("editor.cell_aria", { row: cell.row + 1, col: cell.column + 1 });
+      return `<textarea class="ac-cell" data-cell-block="${esc(block.id)}" data-cell-index="${index}" aria-label="${esc(label)}" title="${esc(label)}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;font-size:${Math.min(fontSize, Math.max(8, h / 1.5))}px" spellcheck="false">${esc(values[index])}</textarea>`;
+    });
+    return cellHtml.join("");
   }
 
   function blockFontSize(kind, zoom) {
@@ -690,13 +746,6 @@
     if (kind === "heading") return base * 1.3;
     if (kind === "caption" || kind === "footnote") return Math.max(8, base * 0.82);
     return base;
-  }
-
-  function setEditorInputsEnabled(enabled) {
-    document.querySelectorAll("#editor-title, [data-block-id]").forEach((input) => {
-      if (input.isContentEditable) input.contentEditable = enabled ? "true" : "false";
-      else input.disabled = !enabled;
-    });
   }
 
   function renderEditor() {
@@ -714,10 +763,18 @@
     const pageWidthPx = Math.max(220, Number(page.width_pt ?? page.widthPt ?? 595) * scale);
     const pageHeightPx = Math.max(220, Number(page.height_pt ?? page.heightPt ?? 842) * scale);
     const blocks = page.blocks || [];
+    const hasSource = !!page.image || document.kind === "pdf";
+    const originalVisible = state.sourceView && hasSource;
+    const signature = signatureFor(page, pageIndex);
+    const chosen = blocks.find((block) => block.id === state.selectedBlock && block.kind !== "table");
+    const chosenFormat = chosen ? blockFormat(chosen) : {};
+    const pointWidth = Number(page.width_pt || 595);
+    const pointHeight = Number(page.height_pt || 842);
     const revisions = state.revisions;
     const dirtyClass = state.dirty ? " dirty" : " saved";
     const saveLabel = state.saving ? t("editor.saving") : state.dirty ? t("editor.unsaved") : t("editor.saved");
     const blocksHtml = blocks.map((block, index) => {
+      if (block.kind === "table" && displayGrid(block)) return renderGrid(block, pageWidthPx, pageHeightPx, blockFontSize("paragraph", zoom));
       const box = block.bbox || {};
       const x0 = Math.max(0, Math.min(1, Number(box.x0 ?? 0)));
       const y0 = Math.max(0, Math.min(1, Number(box.y0 ?? 0)));
@@ -728,9 +785,11 @@
       const minWidth = Math.max(30, (x1 - x0) * pageWidthPx);
       const minHeight = Math.max(16, (y1 - y0) * pageHeightPx);
       const fontSize = blockFontSize(block.kind, zoom);
-      return `<div class="ac-block ac-kind-${esc(block.kind || "paragraph")}" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" data-block-id="${esc(block.id)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id)}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;min-width:${minWidth.toFixed(1)}px;min-height:${minHeight.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px">${esc(blockDraft(block))}</div>`;
+      const width = Math.min(pageWidthPx - left, minWidth + 4);
+      const { bold, italic } = blockFormat(block);
+      return `<textarea class="ac-block ac-kind-${esc(block.kind || "paragraph")}" spellcheck="false" data-block-id="${esc(block.id)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id)}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${minHeight.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px;${bold ? "font-weight:bold;" : ""}${italic ? "font-style:italic;" : ""}">${esc(blockDraft(block))}</textarea>`;
     }).join("");
-    const emptySheet = blocks.length ? "" : `<div class="ac-empty-sheet">${emptyState("▤", t("editor.no_text_layer"), t("editor.no_text_layer_desc"))}</div>`;
+    const emptySheet = blocks.length || originalVisible ? "" : `<div class="ac-empty-sheet">${emptyState("▤", t("editor.no_text_layer"), t("editor.no_text_layer_desc"))}</div>`;
     const thumbs = pages.map((item, index) => {
       const preview = (item.blocks || []).slice(0, 3).map((block) => block.text.trim()).filter(Boolean).join(" ").slice(0, 42);
       return `<button type="button" class="ac-thumb${index === pageIndex ? " active" : ""}" data-editor-page="${index}" title="${esc(t("editor.page", { n: index + 1 }))}"><span class="ac-thumb-sheet"><span class="ac-thumb-number">${index + 1}</span><span class="ac-thumb-preview">${esc(preview || "—")}</span></span><span class="ac-thumb-label">${index + 1}</span></button>`;
@@ -762,14 +821,30 @@
           <button class="button small" id="save-document" ${state.saving ? "disabled" : ""}>${esc(t("editor.save"))}</button>
           <button class="button secondary small" id="export-docx">${esc(t("editor.export_docx"))}</button>
           <button class="button secondary small" id="export-pdf">${esc(t("editor.export_pdf"))}</button>
+          ${hasSource ? `<button class="button secondary small" id="export-scan" title="${esc(t("editor.export_scan_help"))}">${esc(t("editor.export_scan"))}</button>` : ""}
           <button class="button secondary small" id="export-epub">${esc(t("editor.export_epub"))}</button>
           <button class="button ghost small" id="toggle-revisions" aria-expanded="${state.editorPanelOpen ? "true" : "false"}">${esc(t("editor.revisions"))} <span class="ac-count">${revisions.length}</span></button>
         </div>
       </div>
+      <div class="ac-edit-tools">
+        ${hasSource ? `<button class="button secondary small" id="toggle-source" aria-pressed="${originalVisible}">${esc(t(originalVisible ? "editor.show_text" : "editor.show_source"))}</button>` : ""}
+        <button class="button secondary small" id="format-bold" aria-label="${esc(t("editor.bold"))}" aria-pressed="${!!chosenFormat.bold}" ${chosen && !originalVisible ? "" : "disabled"}><strong>B</strong></button>
+        <button class="button secondary small" id="format-italic" aria-label="${esc(t("editor.italic"))}" aria-pressed="${!!chosenFormat.italic}" ${chosen && !originalVisible ? "" : "disabled"}><em>I</em></button>
+        <button class="button secondary small" id="ink-draw" aria-pressed="${state.inkMode === "draw"}">✎ ${esc(t("editor.sign"))}</button>
+        <button class="button secondary small" id="ink-move" aria-pressed="${state.inkMode === "move"}" ${signature ? "" : "disabled"}>${esc(t("editor.move_ink"))}</button>
+        <button class="button secondary small" id="ink-smaller" ${signature ? "" : "disabled"} aria-label="${esc(t("editor.smaller_ink"))}">− ${esc(t("editor.ink_size"))}</button>
+        <button class="button secondary small" id="ink-larger" ${signature ? "" : "disabled"} aria-label="${esc(t("editor.larger_ink"))}">+ ${esc(t("editor.ink_size"))}</button>
+        <button class="button ghost small" id="ink-undo" ${signature ? "" : "disabled"}>${esc(t("editor.undo_stroke"))}</button>
+        <button class="button ghost small" id="ink-clear" ${signature ? "" : "disabled"}>${esc(t("editor.clear_ink"))}</button>
+        <span class="help-text" id="ink-hint">${esc(t(state.inkMode === "draw" ? "editor.ink_help" : state.inkMode === "move" ? "editor.ink_move_help" : originalVisible ? "editor.source_help" : "editor.edit_help"))}</span>
+      </div>
       <div class="ac-body${state.editorPanelOpen ? " panel-open" : ""}">
         <aside class="ac-thumbs" aria-label="${esc(t("editor.pages"))}">${thumbs}</aside>
         <section class="ac-canvas" id="editor-canvas">
-          <div class="ac-sheet" style="width:${pageWidthPx.toFixed(1)}px;min-height:${pageHeightPx.toFixed(1)}px">${blocksHtml}${emptySheet}</div>
+          <div class="ac-sheet" data-page="${pageIndex}" style="width:${pageWidthPx.toFixed(1)}px;height:${pageHeightPx.toFixed(1)}px">
+            ${originalVisible ? `<img class="ac-source" src="/api/documents/${esc(document.id)}/pages/${pageIndex}/image" alt="${esc(t("editor.source_image"))}" draggable="false">` : blocksHtml}${emptySheet}
+            <svg id="ink-overlay" class="ac-ink ac-ink-${state.inkMode}" viewBox="0 0 ${pointWidth} ${pointHeight}" preserveAspectRatio="none" aria-hidden="true"><g fill="none" stroke="#12254d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inkPaths(signature, pointWidth, pointHeight)}</g></svg>
+          </div>
         </section>
         ${sidePanel}
       </div>
@@ -784,6 +859,9 @@
       state.currentDocument = null;
       state.revisions = [];
       state.draft.clear();
+      state.signatureDrafts.clear();
+      state.formatDrafts.clear();
+      state.selectedBlock = null;
       state.dirty = false;
     }
     const content = route.page === "convert" ? renderConvert()
@@ -792,7 +870,11 @@
       : route.page === "jobs" ? renderJobs()
       : route.page === "settings" ? renderSettings()
       : renderEditor();
+    const oldCanvas = documentElement("editor-canvas");
+    const oldSheet = oldCanvas?.querySelector(".ac-sheet");
+    const scroll = oldSheet?.dataset.page === String(state.editorPage) ? [oldCanvas.scrollLeft, oldCanvas.scrollTop] : null;
     shell(content);
+    if (scroll) { const canvas = documentElement("editor-canvas"); if (canvas) { canvas.scrollLeft = scroll[0]; canvas.scrollTop = scroll[1]; } }
     attachHandlers();
     if (route.page === "editor" && route.id && state.currentDocument?.id !== route.id) loadEditor(route.id);
   }
@@ -811,6 +893,98 @@
     toast.innerHTML = `<span class="toast-icon">${isError ? "!" : "✓"}</span><span>${esc(message)}</span>`;
     stack.appendChild(toast);
     setTimeout(() => toast.remove(), 4200);
+  }
+
+  function selectedBlock() {
+    return state.currentDocument?.spec.pages[editorPageIndex(state.currentDocument)]?.blocks.find((block) => block.id === state.selectedBlock && block.kind !== "table");
+  }
+
+  function refreshFormatButtons() {
+    const block = selectedBlock();
+    for (const style of ["bold", "italic"]) {
+      const button = documentElement(`format-${style}`);
+      if (button) { button.disabled = !block || state.sourceView; button.setAttribute("aria-pressed", String(!!(block && blockFormat(block)[style]))); }
+    }
+  }
+
+  function attachInkHandlers() {
+    const overlay = document.getElementById("ink-overlay");
+    if (!overlay || !state.currentDocument) return;
+    const index = editorPageIndex(state.currentDocument);
+    const page = state.currentDocument.spec.pages[index];
+    const current = () => signatureFor(page, index);
+    const update = (signature) => {
+      state.signatureDrafts.set(index, signature?.strokes.length ? signature : null);
+      markEditorDirty();
+      render();
+    };
+    const mode = (value) => { state.inkMode = state.inkMode === value ? "off" : value; render(); };
+    documentElement("ink-draw").addEventListener("click", () => mode("draw"));
+    documentElement("ink-move").addEventListener("click", () => mode("move"));
+    documentElement("ink-undo").addEventListener("click", () => {
+      if (current()) update({ strokes: current().strokes.slice(0, -1) });
+    });
+    documentElement("ink-clear").addEventListener("click", () => { state.inkMode = "off"; update(null); });
+    const clamp = (x) => Math.max(0, Math.min(1, x));
+    function bounds(signature) {
+      return signature.strokes.flat().reduce((b, p) => ({
+        x0: Math.min(b.x0, p.x), y0: Math.min(b.y0, p.y), x1: Math.max(b.x1, p.x), y1: Math.max(b.y1, p.y),
+      }), { x0: 1, y0: 1, x1: 0, y1: 0 });
+    }
+    const transform = (signature, fn) => ({ strokes: signature.strokes.map((stroke) => stroke.map(fn)) });
+    function resize(factor) {
+      const signature = current(); if (!signature) return;
+      const b = bounds(signature);
+      const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+      const limit = Math.min((cx ? cx : 1) / Math.max(0.00001, cx - b.x0), (1-cx) / Math.max(0.00001,b.x1-cx),
+        (cy ? cy : 1) / Math.max(0.00001,cy-b.y0), (1-cy) / Math.max(0.00001,b.y1-cy));
+      if (factor > 1) factor = Math.min(factor, Math.max(1, limit));
+      update(transform(signature, (p) => ({ x: clamp(cx + (p.x-cx)*factor), y: clamp(cy + (p.y-cy)*factor) })));
+    }
+    documentElement("ink-smaller").addEventListener("click", () => resize(0.85));
+    documentElement("ink-larger").addEventListener("click", () => resize(1.15));
+    let pointer = null;
+    let draft = null;
+    let initial = null;
+    let origin = null;
+    function point(event) {
+      const rect = overlay.getBoundingClientRect();
+      return { x: clamp((event.clientX - rect.left) / rect.width), y: clamp((event.clientY - rect.top) / rect.height) };
+    }
+    function preview() {
+      overlay.querySelector("g").innerHTML = inkPaths(draft, page.width_pt, page.height_pt);
+    }
+    overlay.addEventListener("pointerdown", (event) => {
+      if (pointer !== null || event.button !== 0 || state.inkMode === "off") return;
+      const signature = current();
+      if (state.inkMode === "move" && !signature) return;
+      if (state.inkMode === "draw" && (signature?.strokes.length >= 200 || (signature?.strokes.flat().length || 0) >= 20000)) return;
+      pointer = event.pointerId; origin = point(event); initial = signature;
+      draft = state.inkMode === "draw" ? { strokes: [...(signature?.strokes || []), [origin]] } : signature;
+      overlay.setPointerCapture(pointer); event.preventDefault(); preview();
+    });
+    overlay.addEventListener("pointermove", (event) => {
+      if (pointer !== event.pointerId) return;
+      const p = point(event);
+      if (state.inkMode === "draw") {
+        const stroke = draft.strokes.at(-1), last = stroke.at(-1);
+        const rect = overlay.getBoundingClientRect();
+        if (Math.hypot((p.x-last.x)*rect.width, (p.y-last.y)*rect.height) < 1 || draft.strokes.reduce((n,s) => n+s.length,0) >= 20000) return;
+        stroke.push(p);
+      } else {
+        const b = bounds(initial);
+        const dx = Math.max(-b.x0, Math.min(1-b.x1,p.x-origin.x));
+        const dy = Math.max(-b.y0, Math.min(1-b.y1,p.y-origin.y));
+        draft = transform(initial, (p) => ({ x: clamp(p.x+dx), y: clamp(p.y+dy) }));
+      }
+      preview();
+    });
+    overlay.addEventListener("pointerup", (event) => {
+      if (pointer !== event.pointerId) return;
+      pointer = null;
+      update(draft);
+    });
+    overlay.addEventListener("pointercancel", () => { pointer = null; draft = current(); preview(); });
   }
 
   function attachHandlers() {
@@ -849,9 +1023,56 @@
       markEditorDirty();
     });
     document.querySelectorAll("[data-block-id]").forEach((element) => element.addEventListener("input", () => {
-      state.draft.set(element.dataset.blockId, readBlockText(element));
+      state.draft.set(element.dataset.blockId, element.value);
       markEditorDirty();
     }));
+    document.querySelectorAll("[data-cell-block]").forEach((element) => element.addEventListener("input", () => {
+      const page = state.currentDocument.spec.pages[editorPageIndex(state.currentDocument)];
+      const block = page.blocks.find((block) => block.id === element.dataset.cellBlock);
+      const cells = tableCells(block).slice();
+      cells[Number(element.dataset.cellIndex)] = element.value;
+      if (block.table) state.draft.set(block.id, cells);
+      else {
+        const grid = displayGrid(block);
+        const columns = grid.columns.length - 1;
+        const rows = [];
+        for (let i=0; i<cells.length; i+=columns) rows.push(cells.slice(i,i+columns).map((text)=>text.replace(/[\t\r\n]/g," ")).join("\t"));
+        state.draft.set(block.id, rows.join("\n"));
+      }
+      markEditorDirty();
+    }));
+    document.querySelectorAll(".ac-block, .ac-cell").forEach((element) => {
+      element.addEventListener("focus", () => {
+        element.style.setProperty("--base-height", element.style.height);
+        element.style.height = `${Math.max(element.clientHeight, element.scrollHeight + 4)}px`;
+      });
+      element.addEventListener("input", () => {
+        element.style.height = `${Math.max(element.clientHeight, element.scrollHeight + 4)}px`;
+      });
+      element.addEventListener("blur", () => { element.style.height = element.style.getPropertyValue("--base-height"); });
+    });
+    document.querySelectorAll("[data-block-id]").forEach((input) => input.addEventListener("focus", () => {
+      state.selectedBlock = input.dataset.blockId;
+      refreshFormatButtons();
+    }));
+    document.querySelectorAll("[data-cell-block]").forEach((input) => input.addEventListener("focus", () => {
+      state.selectedBlock = null; refreshFormatButtons();
+    }));
+    for (const style of ["bold", "italic"]) {
+      const button = documentElement(`format-${style}`);
+      button?.addEventListener("mousedown", (event) => event.preventDefault());
+      button?.addEventListener("click", () => {
+        const block = selectedBlock(); if (!block) return;
+        const format = blockFormat(block); const updated = {...format, [style]: !format[style]};
+        state.formatDrafts.set(block.id, { ...state.formatDrafts.get(block.id), [style]: updated[style] });
+        const field = document.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
+        if (field) { field.style.fontWeight = updated.bold ? "bold" : "normal"; field.style.fontStyle = updated.italic ? "italic" : "normal"; }
+        refreshFormatButtons(); markEditorDirty();
+      });
+    }
+    attachInkHandlers();
+    document.getElementById("toggle-source")?.addEventListener("click", () => { state.sourceView = !state.sourceView; render(); });
+    document.getElementById("export-scan")?.addEventListener("click", () => exportDocument("pdf_scan"));
     document.querySelectorAll("[data-restore-revision]").forEach((button) => button.addEventListener("click", () => restoreRevision(button.dataset.restoreRevision)));
     document.getElementById("export-docx")?.addEventListener("click", () => exportDocument("docx"));
     document.getElementById("export-pdf")?.addEventListener("click", () => exportDocument("pdf"));
@@ -980,6 +1201,8 @@
     state.editorPage = 0;
     state.editorZoom = 100;
     state.editorPanelOpen = false;
+    state.inkMode = "off";
+    state.sourceView = false;
     render();
     try {
       const [{ document }, revisions] = await Promise.all([
@@ -990,6 +1213,9 @@
       state.currentDocument = document;
       state.revisions = revisions.revisions || [];
       state.draft.clear();
+      state.signatureDrafts.clear();
+      state.formatDrafts.clear();
+      state.selectedBlock = null;
       state.dirty = false;
       render();
     } catch (error) {
@@ -1013,55 +1239,73 @@
   }
 
   async function saveDocument(automatic = false, note = t("editor.autosave_note")) {
+    if (state.savePromise) {
+      await state.savePromise;
+      if (state.dirty) return saveDocument(automatic, note);
+      return;
+    }
     const current = state.currentDocument;
-    if (!current || state.saving) return;
-    const titleInput = documentElement("editor-title");
-    const newTitle = state.draft.has("__title") ? state.draft.get("__title") : titleInput?.value ?? current.title;
+    if (!current) return;
+    const submitted = new Map(state.draft);
+    const inkSubmitted = new Map(state.signatureDrafts);
+    const formatSubmitted = new Map(state.formatDrafts);
+    const newTitle = submitted.get("__title") ?? current.title;
     const edits = [];
     for (const page of current.spec.pages || []) {
       for (const block of page.blocks || []) {
-        const input = document.querySelector(`[data-block-id="${CSS.escape(block.id)}"]`);
-        const text = input ? readBlockText(input) : blockDraft(block);
-        if (text !== block.text) edits.push({ blockId: block.id, text });
+        const edit = { blockId: block.id };
+        if (submitted.has(block.id)) {
+          const value = submitted.get(block.id);
+          if (block.table) {
+            if (!sameJson(value, block.table.cells.map((cell) => cell.text))) edit.cells = value;
+          } else if (value !== block.text) edit.text = value;
+        }
+        if (formatSubmitted.has(block.id)) Object.assign(edit, formatSubmitted.get(block.id));
+        if (Object.keys(edit).length > 1) edits.push(edit);
       }
     }
-    if (!edits.length && newTitle === current.title) {
-      state.dirty = false;
+    const signatures = Array.from(inkSubmitted, ([page, signature]) => ({ page, signature }));
+    const acknowledge = () => {
+      for (const [key, value] of submitted) if (state.draft.get(key) === value) state.draft.delete(key);
+      for (const [key, value] of inkSubmitted) if (state.signatureDrafts.get(key) === value) state.signatureDrafts.delete(key);
+      for (const [key, value] of formatSubmitted) if (state.formatDrafts.get(key) === value) state.formatDrafts.delete(key);
+      state.dirty = state.draft.size > 0 || state.signatureDrafts.size > 0 || state.formatDrafts.size > 0;
+    };
+    const status = (message) => {
       const label = documentElement("save-state");
-      if (label) { label.textContent = t("editor.saved"); label.className = "save-state saved"; }
-      return;
+      if (label) { label.textContent = message; label.className = `save-state ${state.dirty ? "dirty" : "saved"}`; }
+    };
+    if (!edits.length && !signatures.length && newTitle === current.title) {
+      acknowledge(); status(t("editor.saved")); return;
     }
     state.saving = true;
-    const saveButton = documentElement("save-document");
-    const label = documentElement("save-state");
-    setEditorInputsEnabled(false);
-    if (saveButton) { saveButton.disabled = true; saveButton.textContent = t("editor.saving"); }
-    if (label) { label.textContent = t("editor.saving_changes"); label.className = "save-state"; }
-    try {
-      const response = await api(`/api/documents/${encodeURIComponent(current.id)}`, {
-        method: "PATCH",
-        body: { edits, title: newTitle, note },
-      });
-      state.currentDocument = response.document;
-      state.revisions = response.revisionId ? [{ id: response.revisionId, createdAt: Date.now(), note, editsCount: response.applied }, ...state.revisions] : state.revisions;
-      state.draft.clear();
-      state.dirty = false;
-      state.saving = false;
-      if (automatic) {
-        render();
-        notify(t("editor.draft_saved"));
-      } else {
-        render();
-        notify(t("editor.changes_saved"));
+    status(t("editor.saving_changes"));
+    state.savePromise = (async () => {
+      try {
+        const response = await api(`/api/documents/${encodeURIComponent(current.id)}`, {
+          method: "PATCH", body: { edits, signatures, title: newTitle, note },
+        });
+        if (state.currentDocument?.id !== current.id) return;
+        state.currentDocument = response.document;
+        if (response.revisionId) state.revisions = [{ id: response.revisionId, createdAt: Date.now(), note, editsCount: response.applied }, ...state.revisions];
+        acknowledge();
+        status(t(state.dirty ? "editor.unsaved" : "editor.saved"));
+        const count = document.querySelector("#toggle-revisions .ac-count");
+        if (count) count.textContent = state.revisions.length;
+        if (!automatic) notify(t("editor.changes_saved"));
+        if (state.dirty) {
+          clearTimeout(state.autosaveTimer);
+          state.autosaveTimer = setTimeout(() => saveDocument(true), 1100);
+        }
+      } catch (error) {
+        if (state.currentDocument?.id === current.id) { state.dirty = true; status(error.message || t("editor.save_failed")); }
+        notify(error.message || t("editor.save_edits_failed"), true);
+      } finally {
+        state.saving = false; state.savePromise = null;
+        const button = documentElement("save-document"); if (button) button.disabled = false;
       }
-    } catch (error) {
-      state.saving = false;
-      state.dirty = true;
-      setEditorInputsEnabled(true);
-      if (label) { label.textContent = error.message || t("editor.save_failed"); label.className = "save-state dirty"; }
-      if (saveButton) { saveButton.disabled = false; saveButton.textContent = t("editor.retry_save"); }
-      notify(error.message || t("editor.save_edits_failed"), true);
-    }
+    })();
+    return state.savePromise;
   }
 
   function documentElement(id) { return document.getElementById(id); }
@@ -1070,18 +1314,30 @@
     const current = state.currentDocument;
     if (!current || !safeId(revisionId)) return;
     if (state.dirty && !window.confirm(t("editor.confirm_restore"))) return;
+    if (state.savePromise) await state.savePromise;
     try {
       const response = await api(`/api/documents/${encodeURIComponent(current.id)}/revisions/${encodeURIComponent(revisionId)}`);
       const snapshot = response.revision.snapshot;
+      state.draft.clear();
+      state.signatureDrafts.clear();
+      state.formatDrafts.clear();
+      state.selectedBlock = null;
       const before = new Map();
-      for (const page of snapshot.spec.pages || []) for (const block of page.blocks || []) before.set(block.id, block.text);
-      for (const page of current.spec.pages || []) for (const block of page.blocks || []) {
-        const text = before.get(block.id);
-        if (text !== undefined) state.draft.set(block.id, text);
+      for (const page of snapshot.spec.pages || []) for (const block of page.blocks || []) before.set(block.id, block);
+      for (const [index, page] of (current.spec.pages || []).entries()) {
+        for (const block of page.blocks || []) {
+          const original = before.get(block.id);
+          if (original) {
+            state.draft.set(block.id, original.table ? original.table.cells.map((cell) => cell.text) : original.text);
+            if (block.kind !== "table") state.formatDrafts.set(block.id, blockFormat(original));
+          }
+        }
+        state.signatureDrafts.set(index, snapshot.spec.pages[index]?.signature ?? null);
       }
       state.draft.set("__title", snapshot.title);
       state.dirty = true;
       render();
+      markEditorDirty();
       notify(t("editor.revision_loaded"));
     } catch (error) { notify(error.message || t("editor.revision_failed"), true); }
   }
@@ -1089,13 +1345,13 @@
   async function exportDocument(format) {
     const current = state.currentDocument;
     if (!current) return;
-    if (state.dirty) {
+    if (state.dirty || state.savePromise) {
       await saveDocument(false, t("editor.saved_before_export"));
       if (state.dirty) return;
     }
     try {
       const response = await api(`/api/documents/${encodeURIComponent(current.id)}/export`, { method: "POST", body: { format } });
-      notify(t("editor.export_queued", { format: format.toUpperCase() }));
+      notify(t("editor.export_queued", { format: format === "pdf_scan" ? "PDF" : format.toUpperCase() }));
       await refreshData();
       location.hash = "#jobs";
     } catch (error) { notify(error.message || t("editor.export_failed"), true); }
@@ -1116,6 +1372,11 @@
         history.pushState(null, "", `#editor/${state.currentDocument?.id || ""}`);
         return;
       }
+      clearTimeout(state.autosaveTimer);
+      state.draft.clear();
+      state.signatureDrafts.clear();
+      state.formatDrafts.clear();
+      state.selectedBlock = null;
       state.dirty = false;
       const route = getRoute();
       state.page = route.page;
@@ -1125,6 +1386,11 @@
       } else {
         state.currentDocument = null;
         render();
+      }
+    });
+    window.addEventListener("keydown", (event) => {
+      if (state.currentDocument && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault(); saveDocument();
       }
     });
     window.addEventListener("beforeunload", (event) => {

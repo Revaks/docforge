@@ -87,6 +87,16 @@ pub trait OcrEngine: Send + Sync {
         image_height: u32,
         language: &str,
     ) -> Result<Vec<OcrParagraph>, OcrError>;
+
+    fn recognize_sparse(
+        &self,
+        image_path: &Path,
+        width: u32,
+        height: u32,
+        language: &str,
+    ) -> Result<Vec<OcrParagraph>, OcrError> {
+        self.recognize(image_path, width, height, language)
+    }
 }
 
 /// Map common BCP-47 language tags to Tesseract trained-data identifiers.
@@ -454,7 +464,12 @@ impl TesseractCli {
         }
     }
 
-    fn run_tesseract(&self, image_path: &Path, language: &str) -> Result<String, OcrError> {
+    fn run_tesseract(
+        &self,
+        image_path: &Path,
+        language: &str,
+        psm: &str,
+    ) -> Result<String, OcrError> {
         if self
             .cancel
             .as_ref()
@@ -468,7 +483,7 @@ impl TesseractCli {
             .arg(image_path)
             .arg("stdout")
             .arg("--psm")
-            .arg("3")
+            .arg(psm)
             .arg("-l")
             .arg(&mapped_language)
             .arg("tsv")
@@ -562,9 +577,22 @@ impl OcrEngine for TesseractCli {
         if image_width == 0 || image_height == 0 {
             return Err(OcrError::InvalidDimensions);
         }
-        let output = self.run_tesseract(image_path, language)?;
+        let output = self.run_tesseract(image_path, language, "3")?;
         let words = parse_tesseract_tsv(&output, image_width, image_height)?;
         Ok(group_ocr_words(&words))
+    }
+
+    fn recognize_sparse(
+        &self,
+        image_path: &Path,
+        width: u32,
+        height: u32,
+        language: &str,
+    ) -> Result<Vec<OcrParagraph>, OcrError> {
+        let output = self.run_tesseract(image_path, language, "11")?;
+        Ok(group_ocr_words(&parse_tesseract_tsv(
+            &output, width, height,
+        )?))
     }
 }
 
