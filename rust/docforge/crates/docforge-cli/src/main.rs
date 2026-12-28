@@ -16,8 +16,7 @@ use docforge_core::{
     compare_documents, digitize_path, extract_pdf, image_similarity, load_raster_page, page_count,
     page_texts, read_docx, render_page, write_docx, write_epub, write_searchable_pdf, CompareError,
     ComparisonReport, DiffSummary, DigitizeError, DocumentSpec, IngestError, OcrError,
-    PageComparison, PageCounts, PageSimilarity, SearchablePdfError, TesseractCli,
-    COMPARE_PAGE_RENDER_WIDTH,
+    PageComparison, PageCounts, PageSimilarity, SearchablePdfError, COMPARE_PAGE_RENDER_WIDTH,
 };
 
 mod web;
@@ -637,7 +636,8 @@ fn digitize_error_exit_code(error: &DigitizeError) -> u8 {
         | DigitizeError::Ocr(OcrError::UnsupportedLanguage(_)) => 3,
         DigitizeError::Ingest(IngestError::Bind(_))
         | DigitizeError::Ocr(OcrError::ToolNotFound { .. })
-        | DigitizeError::Ocr(OcrError::LanguageDataMissing { .. }) => 2,
+        | DigitizeError::Ocr(OcrError::LanguageDataMissing { .. })
+        | DigitizeError::Ocr(OcrError::EngineConfiguration(_)) => 2,
         _ => 1,
     }
 }
@@ -715,8 +715,11 @@ fn run_digitize(
     dpi: u16,
 ) -> ExitCode {
     let output = output.unwrap_or_else(|| default_digitize_output(input, target));
-    let engine = TesseractCli::new();
-    let document = match digitize_path(input, &output, language, dpi, &engine) {
+    let engine = match docforge_core::ocr::configured_ocr_engine(None) {
+        Ok(engine) => engine,
+        Err(error) => return report_digitize_error(error.into()),
+    };
+    let document = match digitize_path(input, &output, language, dpi, engine.as_ref()) {
         Ok(document) => document,
         Err(error) => return report_digitize_error(error),
     };

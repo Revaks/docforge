@@ -159,6 +159,77 @@ async function run() {
     await heading.waitFor();
     assert.equal(await heading.inputValue(), longText);
 
+    const readDocument = async () => (await (await context.request.get(`/api/documents/${documentId}`)).json()).document;
+    await heading.focus();
+    await page.locator('#style-font').selectOption('arial');
+    await page.locator('#style-size').fill('15');
+    await page.locator('#style-color').fill('#235789');
+    await page.locator('#style-apply').click();
+    await page.waitForFunction(() => document.querySelector('[data-block-id="p0-b002"]')?.style.fontFamily.includes('Arial'));
+    assert.equal((await readDocument()).spec.pages[0].blocks[2].style.size_pt, 15);
+
+    await page.locator('#toggle-find').click();
+    await page.locator('#editor-find-query').fill('Edited heading');
+    await page.locator('#find-next').click();
+    assert.equal(await heading.evaluate((field) => field.value.slice(field.selectionStart, field.selectionEnd)), 'Edited heading');
+    await page.locator('#editor-replace-query').fill('Revised heading');
+    await page.locator('#replace-all').click();
+    assert((await heading.inputValue()).startsWith('Revised heading'));
+    await page.locator('#find-close').click();
+
+    await page.locator('#editor-perspective').click();
+    const source = page.locator('.ac-source-perspective');
+    await source.waitFor();
+    const sourceSize = await source.boundingBox();
+    for (const [x, y] of [[.1, .1],[.9, .1],[.9, .9],[.1, .9]]) {
+      await source.click({ position: { x: sourceSize.width * x, y: sourceSize.height * y } });
+    }
+    assert.equal(await page.locator('.ac-perspective-point').count(), 4);
+    assert(await page.locator('#perspective-apply').isEnabled());
+    await page.locator('#perspective-close').click();
+
+    await page.locator('#toggle-structure').click();
+    const initialCount = initialText.length;
+    await page.locator('#struct-add-text').click();
+    await page.waitForFunction((count) => document.querySelectorAll('.ac-geometry-block').length === count, initialCount + 1);
+    const inserted = await page.locator('.ac-geometry-block.selected').getAttribute('data-geometry-block');
+    assert(inserted);
+    await page.locator('#struct-x').fill('25');
+    await page.locator('#struct-w').fill('50');
+    await page.locator('#struct-bounds').click();
+    await page.waitForFunction(() => Math.abs(parseFloat(document.querySelector('.ac-geometry-block.selected')?.style.left) - 25) < .1);
+    assert.equal((await readDocument()).spec.pages[0].blocks.find((block) => block.id === inserted).bbox.x0, .25);
+    await page.locator('#struct-delete-block').click();
+    await page.waitForFunction((count) => document.querySelectorAll('.ac-geometry-block').length === count, initialCount);
+    await page.locator('#undo-edit').click();
+    await page.waitForFunction((count) => document.querySelectorAll('.ac-geometry-block').length === count, initialCount + 1);
+    await page.locator('#redo-edit').click();
+    await page.waitForFunction((count) => document.querySelectorAll('.ac-geometry-block').length === count, initialCount);
+
+    await page.locator('#struct-add-table').click();
+    await page.locator('#struct-rows').waitFor();
+    await page.locator('#struct-rows').fill('4');
+    await page.locator('#struct-table-size').click();
+    await page.waitForFunction(() => document.querySelectorAll('.ac-cell').length === 12);
+    await page.locator('#struct-merge').click();
+    await page.waitForFunction(() => document.querySelectorAll('.ac-cell').length === 11);
+    await page.locator('#struct-split').click();
+    await page.waitForFunction(() => document.querySelectorAll('.ac-cell').length === 12);
+    await page.locator('#struct-image-input').setInputFiles(sourcePath);
+    await page.waitForFunction(() => document.querySelector('.ac-figure')?.naturalWidth > 0);
+    const figure = (await readDocument()).spec.pages[0].blocks.find((block) => block.kind === 'figure');
+    assert(figure.image.path.endsWith('.png'));
+    await page.locator('#struct-page-forward').click();
+    await page.waitForFunction(() => document.querySelector('#editor-page-input')?.value === '2');
+    let changed = await readDocument();
+    assert.equal(changed.spec.pages[1].source_page_index, 0);
+    await page.locator('#struct-page-rotate').click();
+    await page.waitForFunction(() => parseFloat(document.querySelector('.ac-sheet').style.width) > parseFloat(document.querySelector('.ac-sheet').style.height));
+    changed = await readDocument();
+    assert.equal(changed.spec.pages[1].rotation_quarters, 1);
+    const stale = await context.request.post(`/api/documents/${documentId}/structure`, { headers: { Origin: address }, data: { action: 'rotatePage', page: 1, baseUpdatedAt: changed.updatedAt - 1 } });
+    assert.equal(stale.status(), 409);
+
     const uploadScan = async (name) => {
       const response = await context.request.post('/api/uploads', { headers: { Origin: address }, multipart: {
         language: 'en', file: { name, mimeType: 'image/png', buffer: fs.readFileSync(sourcePath) },

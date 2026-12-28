@@ -25,6 +25,22 @@
     sourceView: false,
     splitView: false,
     showOcrReview: true,
+    layoutMode: false,
+    structureBlock: null,
+    structureCell: null,
+    undoStack: [],
+    redoStack: [],
+    structureBusy: false,
+    findOpen: false,
+    findQuery: "",
+    replaceQuery: "",
+    findCaseSensitive: false,
+    findIndex: -1,
+    ocrLanguage: "ru,en",
+    ocrEnhance: false,
+    ocrWorking: false,
+    perspectiveOpen: false,
+    perspectivePoints: [],
     inkMode: "off",
     savePromise: null,
     dirty: false,
@@ -438,7 +454,7 @@
     return `${pageHeader(t("page.digitize.title"), t("page.digitize.copy"), `<a class="button secondary" href="#jobs">${esc(t("common.open_job_center"))} <span class="arrow">→</span></a>`)}
       <div class="grid main-side">
         <div class="grid">
-          <section class="card"><div class="card-header"><div><h2 class="card-title">${esc(t("digitize.settings"))}</h2><p class="card-subtitle">${esc(t("digitize.settings_sub"))}</p></div><span class="pill">${esc(t("digitize.tesseract"))}</span></div><div class="card-body"><div class="field"><label for="digitize-upload">${esc(t("digitize.source"))}</label><select class="select" id="digitize-upload"><option value="">${esc(uploads.length ? t("digitize.choose_scan") : t("digitize.upload_first"))}</option>${uploads.map((upload) => `<option value="${esc(upload.id)}">${esc(upload.name)} · ${prettySize(upload.size)}</option>`).join("")}</select><span class="help-text">${esc(t("digitize.source_help"))}</span></div><div class="form-row"><div class="field"><label for="digitize-language">${esc(t("digitize.languages"))}</label><input class="input" id="digitize-language" value="${esc(state.data.settings?.defaultLanguage || "ru,en")}" maxlength="64"><span class="help-text">${esc(t("digitize.languages_help"))}</span></div><div class="field"><label for="digitize-dpi">${esc(t("digitize.dpi"))}</label><select class="select" id="digitize-dpi"><option value="150">${esc(t("digitize.dpi_fast"))}</option><option value="200" selected>${esc(t("digitize.dpi_balanced"))}</option><option value="300">${esc(t("digitize.dpi_detailed"))}</option></select></div></div><div class="form-actions"><button class="button" id="run-digitize" ${uploads.length ? "" : "disabled"}>${esc(t("digitize.start"))} <span class="arrow">→</span></button></div><div class="notice warning" style="margin-top:15px">${esc(t("digitize.warning"))}</div></div></section>
+          <section class="card"><div class="card-header"><div><h2 class="card-title">${esc(t("digitize.settings"))}</h2><p class="card-subtitle">${esc(t("digitize.settings_sub"))}</p></div><span class="pill">${esc(state.system?.ocrEngine === "paddleocr" ? "PaddleOCR" : t("digitize.tesseract"))}</span></div><div class="card-body"><div class="field"><label for="digitize-upload">${esc(t("digitize.source"))}</label><select class="select" id="digitize-upload"><option value="">${esc(uploads.length ? t("digitize.choose_scan") : t("digitize.upload_first"))}</option>${uploads.map((upload) => `<option value="${esc(upload.id)}">${esc(upload.name)} · ${prettySize(upload.size)}</option>`).join("")}</select><span class="help-text">${esc(t("digitize.source_help"))}</span></div><div class="form-row"><div class="field"><label for="digitize-language">${esc(t("digitize.languages"))}</label><input class="input" id="digitize-language" value="${esc(state.data.settings?.defaultLanguage || "ru,en")}" maxlength="64"><span class="help-text">${esc(t("digitize.languages_help"))}</span></div><div class="field"><label for="digitize-dpi">${esc(t("digitize.dpi"))}</label><select class="select" id="digitize-dpi"><option value="150">${esc(t("digitize.dpi_fast"))}</option><option value="200" selected>${esc(t("digitize.dpi_balanced"))}</option><option value="300">${esc(t("digitize.dpi_detailed"))}</option></select></div></div><div class="form-actions"><button class="button" id="run-digitize" ${uploads.length ? "" : "disabled"}>${esc(t("digitize.start"))} <span class="arrow">→</span></button></div><div class="notice warning" style="margin-top:15px">${esc(t(state.system?.ocrEngine === "paddleocr" ? "digitize.paddle_warning" : "digitize.warning"))}</div></div></section>
           <section class="card"><div class="card-header"><div><h2 class="card-title">${esc(t("digitize.recent"))}</h2><p class="card-subtitle">${esc(t("digitize.recent_sub"))}</p></div></div><div class="card-body" id="digitize-job-list">${recentJobList(recent, "⌕", t("digitize.empty_title"), t("digitize.empty_desc"))}</div></section>
         </div>
         ${uploadPanel("scan")}
@@ -663,6 +679,10 @@
     const pages = state.currentDocument?.spec?.pages || [];
     if (!pages.length) return;
     state.editorPage = Math.max(0, Math.min(pages.length - 1, Math.round(Number(index) || 0)));
+    state.structureBlock = null;
+    state.structureCell = null;
+    state.perspectiveOpen = false;
+    state.perspectivePoints = [];
     render();
   }
 
@@ -751,15 +771,16 @@
   }
 
   function renderSource(document, page, index, reviewWords) {
-    const label = t(Number.isFinite(page.deskew_angle_deg) ? "editor.show_aligned_source" : "editor.source_image");
-    const markers = state.showOcrReview ? reviewWords.map(({ word, blockId, index }) => {
+    const label = t(page.perspective_corrected ? "editor.corrected_source" : Number.isFinite(page.deskew_angle_deg) ? "editor.show_aligned_source" : "editor.source_image");
+    const markers = state.showOcrReview && !state.perspectiveOpen ? reviewWords.map(({ word, blockId, index }) => {
       const box = word.bbox || {};
       const coords = [box.x0, box.y0, box.x1, box.y1];
       if (!coords.every((value) => Number.isFinite(value) && value >= 0 && value <= 1) || box.x1 <= box.x0 || box.y1 <= box.y0) return "";
       const title = t("editor.ocr_word", { word: word.text, confidence: word.confidence.toFixed(0) });
       return `<button type="button" class="ac-ocr-word" data-review-block="${esc(blockId)}" ${index == null ? "" : `data-review-cell="${index}"`} data-review-word="${esc(word.text)}" title="${esc(title)}" aria-label="${esc(title)}" style="left:${box.x0 * 100}%;top:${box.y0 * 100}%;width:${(box.x1 - box.x0) * 100}%;height:${(box.y1 - box.y0) * 100}%"></button>`;
     }).join("") : "";
-    return `<img class="ac-source" src="/api/documents/${esc(document.id)}/pages/${index}/image" alt="${esc(label)}" draggable="false">${markers}`;
+    const corners = state.perspectiveOpen ? state.perspectivePoints.map((point, index) => `<span class="ac-perspective-point" style="left:${point.x * 100}%;top:${point.y * 100}%">${index + 1}</span>`).join("") : "";
+    return `<img class="ac-source${state.perspectiveOpen ? " ac-source-perspective" : ""}" src="/api/documents/${esc(document.id)}/pages/${index}/image?v=${encodeURIComponent(document.updatedAt)}" alt="${esc(label)}" draggable="false">${markers}${corners}`;
   }
 
   function renderGrid(block, width, height, fontSize) {
@@ -780,6 +801,15 @@
 ${esc(values[index])}</textarea>`;
     });
     return cellHtml.join("");
+  }
+
+  const STYLE_FONTS = { arial: "Arial", times_new_roman: "Times New Roman", calibri: "Calibri", courier_new: "Courier New", deja_vu_sans: "DejaVu Sans" };
+
+  function renderFontControls(block, originalVisible) {
+    const style = block?.style || {};
+    const disabled = !block || originalVisible ? "disabled" : "";
+    const options = Object.entries(STYLE_FONTS).map(([id, name]) => `<option value="${id}" ${style.font_family === id ? "selected" : ""}>${esc(name)}</option>`).join("");
+    return `<div class="ac-font-controls"><select class="select" id="style-font" aria-label="${esc(t("editor.font"))}" ${disabled}><option value="">${esc(t("editor.font_default"))}</option>${options}</select><input id="style-size" type="number" min="4" max="144" step="0.5" value="${esc(style.size_pt ?? "")}" placeholder="pt" aria-label="${esc(t("editor.font_size"))}" ${disabled}><input id="style-color" type="color" value="#${esc(/^[a-f0-9]{6}$/i.test(style.color_rgb || "") ? style.color_rgb : "172536")}" title="${esc(t("editor.font_color"))}" aria-label="${esc(t("editor.font_color"))}" ${disabled}><button class="button secondary small" id="style-apply" ${disabled}>${esc(t("editor.apply"))}</button><button class="button ghost small" id="style-reset" ${disabled}>${esc(t("editor.reset_style"))}</button></div>`;
   }
 
   function blockFontSize(kind, zoom) {
@@ -835,6 +865,126 @@ ${esc(values[index])}</textarea>`;
     field.style.height = `${Math.min(maxHeight, Math.max(height, field.scrollHeight + borderHeight))}px`;
   }
 
+  function structureSelection(page) {
+    return page.blocks.find((block) => block.id === state.structureBlock);
+  }
+
+  function renderStructureTools(page, pageCount, pageIndex) {
+    if (!state.layoutMode) return "";
+    const block = structureSelection(page);
+    const box = block?.bbox;
+    const percent = (value) => Number((value * 100).toFixed(2));
+    const geometry = box ? `<div class="ac-structure-group"><label>${esc(t("editor.x"))}<input type="number" id="struct-x" min="0" max="100" step="0.1" value="${percent(box.x0)}"></label><label>${esc(t("editor.y"))}<input type="number" id="struct-y" min="0" max="100" step="0.1" value="${percent(box.y0)}"></label><label>${esc(t("editor.width"))}<input type="number" id="struct-w" min="1" max="100" step="0.1" value="${percent(box.x1 - box.x0)}"></label><label>${esc(t("editor.height"))}<input type="number" id="struct-h" min="1" max="100" step="0.1" value="${percent(box.y1 - box.y0)}"></label><button class="button secondary small" id="struct-bounds">${esc(t("editor.apply"))}</button></div>` : "";
+    const table = block?.table;
+    const selected = table?.cells[state.structureCell];
+    const tableTools = table ? `<div class="ac-structure-group"><label>${esc(t("editor.rows"))}<input type="number" id="struct-rows" min="1" max="100" value="${table.rows.length - 1}"></label><label>${esc(t("editor.columns"))}<input type="number" id="struct-columns" min="1" max="100" value="${table.columns.length - 1}"></label><button class="button secondary small" id="struct-table-size">${esc(t("editor.resize_table"))}</button><label>${esc(t("editor.merge_row"))}<input type="number" id="struct-merge-row" min="1" max="${table.rows.length - 1}" value="${(selected?.row ?? 0) + 1}"></label><label>${esc(t("editor.merge_column"))}<input type="number" id="struct-merge-column" min="1" max="${table.columns.length - 1}" value="${(selected?.column ?? 0) + 1}"></label><label>${esc(t("editor.row_span"))}<input type="number" id="struct-row-span" min="1" value="1"></label><label>${esc(t("editor.column_span"))}<input type="number" id="struct-column-span" min="1" value="2"></label><button class="button secondary small" id="struct-merge">${esc(t("editor.merge_cells"))}</button><button class="button secondary small" id="struct-split">${esc(t("editor.split_cell"))}</button></div>` : "";
+    return `<section class="ac-structure-tools" aria-label="${esc(t("editor.structure"))}"><div class="ac-structure-group"><button class="button secondary small" id="struct-add-text">+ ${esc(t("editor.add_text"))}</button><button class="button secondary small" id="struct-add-heading">+ ${esc(t("editor.add_heading"))}</button><button class="button secondary small" id="struct-add-table">+ ${esc(t("editor.add_table"))}</button><button class="button secondary small" id="struct-add-image">+ ${esc(t("editor.add_image"))}</button><input id="struct-image-input" type="file" accept="image/*" hidden><button class="button danger small" id="struct-delete-block" ${block ? "" : "disabled"}>${esc(t("editor.delete_block"))}</button><span class="help-text">${esc(t("editor.structure_help"))}</span></div>${geometry}${tableTools}<div class="ac-structure-group"><button class="button secondary small" id="struct-page-back" ${pageIndex > 0 ? "" : "disabled"}>${esc(t("editor.move_page_back"))}</button><button class="button secondary small" id="struct-page-forward" ${pageIndex < pageCount - 1 ? "" : "disabled"}>${esc(t("editor.move_page_forward"))}</button><button class="button secondary small" id="struct-page-rotate">${esc(t("editor.rotate_page"))}</button><button class="button danger small" id="struct-page-delete" ${pageCount > 1 ? "" : "disabled"}>${esc(t("editor.delete_page"))}</button></div></section>`;
+  }
+
+  function renderGeometry(page) {
+    if (!state.layoutMode) return "";
+    return page.blocks.map((block, index) => {
+      const box = block.bbox;
+      if (!box || box.x1 <= box.x0 || box.y1 <= box.y0) return "";
+      const label = `${index + 1} · ${block.kind === "table" ? t("editor.add_table") : block.image ? t("editor.add_image") : t("editor.add_text")}`;
+      return `<div tabindex="0" role="button" aria-label="${esc(label)}" class="ac-geometry-block${block.id === state.structureBlock ? " selected" : ""}" data-geometry-block="${esc(block.id)}" style="left:${box.x0 * 100}%;top:${box.y0 * 100}%;width:${(box.x1 - box.x0) * 100}%;height:${(box.y1 - box.y0) * 100}%"><span class="ac-geometry-label">${esc(label)}</span><span class="ac-geometry-resize" aria-hidden="true"></span></div>`;
+    }).join("");
+  }
+
+  function findPattern() {
+    if (!state.findQuery) return null;
+    const literal = state.findQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(literal, state.findCaseSensitive ? "gu" : "giu");
+  }
+
+  function searchableFields() {
+    return (state.currentDocument?.spec.pages || []).flatMap((page, pageIndex) => page.blocks.flatMap((block) => displayGrid(block)
+      ? tableCells(block).map((text, cell) => ({ pageIndex, block, cell, text }))
+      : [{ pageIndex, block, cell: null, text: blockDraft(block) }]));
+  }
+
+  function findMatches() {
+    const pattern = findPattern();
+    if (!pattern) return [];
+    return searchableFields().flatMap((field) => Array.from(field.text.matchAll(pattern), (match) => ({ ...field, start: match.index, length: match[0].length })));
+  }
+
+  function updateFindCount() {
+    const count = documentElement("find-count");
+    if (count) {
+      const total = findMatches().length;
+      count.textContent = t("editor.find_count", { current: Math.min(total, state.findIndex + 1), total });
+    }
+  }
+
+  function renderFindTools() {
+    if (!state.findOpen) return "";
+    const total = findMatches().length;
+    return `<section class="ac-find-tools" aria-label="${esc(t("editor.find_replace"))}"><input class="input" id="editor-find-query" type="search" value="${esc(state.findQuery)}" placeholder="${esc(t("editor.find"))}" aria-label="${esc(t("editor.find"))}"><span class="help-text" id="find-count">${esc(t("editor.find_count", { current: Math.min(total, state.findIndex + 1), total }))}</span><button class="button secondary small" id="find-prev" aria-label="${esc(t("editor.find_previous"))}">↑</button><button class="button secondary small" id="find-next" aria-label="${esc(t("editor.find_next"))}">↓</button><label class="checkbox-row"><input type="checkbox" id="find-case" ${state.findCaseSensitive ? "checked" : ""}> ${esc(t("editor.case_sensitive"))}</label><input class="input" id="editor-replace-query" value="${esc(state.replaceQuery)}" placeholder="${esc(t("editor.replace_with"))}" aria-label="${esc(t("editor.replace_with"))}"><button class="button secondary small" id="replace-one">${esc(t("editor.replace"))}</button><button class="button secondary small" id="replace-all">${esc(t("editor.replace_all"))}</button><button class="button ghost small" id="find-close" aria-label="${esc(t("common.cancel"))}">×</button></section>`;
+  }
+
+  function showFindMatch(direction = 1) {
+    const matches = findMatches();
+    if (!matches.length) { state.findIndex = -1; updateFindCount(); return; }
+    state.findIndex = state.findIndex < 0 ? (direction < 0 ? matches.length - 1 : 0) : (state.findIndex + direction + matches.length) % matches.length;
+    const match = matches[state.findIndex];
+    state.editorPage = match.pageIndex;
+    state.sourceView = false;
+    state.layoutMode = false;
+    state.inkMode = "off";
+    render();
+    const id = CSS.escape(match.block.id);
+    const field = document.querySelector(match.cell == null ? `[data-block-id="${id}"]` : `[data-cell-block="${id}"][data-cell-index="${match.cell}"]`);
+    if (field) { field.focus(); field.setSelectionRange(match.start, match.start + match.length); }
+  }
+
+  function setFieldDraft(field, text) {
+    if (field.cell == null) state.draft.set(field.block.id, text);
+    else {
+      const cells = tableCells(field.block).slice();
+      cells[field.cell] = text;
+      if (field.block.table) state.draft.set(field.block.id, cells);
+      else {
+        const columns = displayGrid(field.block).columns.length - 1;
+        const rows = [];
+        for (let i = 0; i < cells.length; i += columns) rows.push(cells.slice(i, i + columns).map((text) => text.replace(/[\t\r\n]/g, " ")).join("\t"));
+        state.draft.set(field.block.id, rows.join("\n"));
+      }
+    }
+  }
+
+  function replaceMatches(all) {
+    const matches = findMatches();
+    if (!matches.length) return;
+    if (all) {
+      const pattern = findPattern();
+      for (const field of searchableFields()) {
+        const changed = field.text.replace(pattern, () => state.replaceQuery);
+        if (changed !== field.text) setFieldDraft(field, changed);
+      }
+      state.findIndex = -1;
+    } else {
+      const match = matches[Math.max(0, Math.min(matches.length - 1, state.findIndex))];
+      setFieldDraft(match, match.text.slice(0, match.start) + state.replaceQuery + match.text.slice(match.start + match.length));
+      state.findIndex = -1;
+    }
+    markEditorDirty();
+    render();
+  }
+
+  function attachFindHandlers() {
+    documentElement("toggle-find")?.addEventListener("click", () => { state.findOpen = !state.findOpen; render(); documentElement("editor-find-query")?.focus(); });
+    documentElement("find-close")?.addEventListener("click", () => { state.findOpen = false; render(); });
+    documentElement("editor-find-query")?.addEventListener("input", (event) => { state.findQuery = event.target.value; state.findIndex = -1; updateFindCount(); });
+    documentElement("editor-find-query")?.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); showFindMatch(event.shiftKey ? -1 : 1); } });
+    documentElement("editor-replace-query")?.addEventListener("input", (event) => { state.replaceQuery = event.target.value; });
+    documentElement("find-case")?.addEventListener("change", (event) => { state.findCaseSensitive = event.target.checked; state.findIndex = -1; updateFindCount(); });
+    documentElement("find-prev")?.addEventListener("click", () => showFindMatch(-1));
+    documentElement("find-next")?.addEventListener("click", () => showFindMatch(1));
+    documentElement("replace-one")?.addEventListener("click", () => replaceMatches(false));
+    documentElement("replace-all")?.addEventListener("click", () => replaceMatches(true));
+  }
+
   function renderEditor() {
     const document = state.currentDocument;
     if (!document) return renderEditorLoading();
@@ -866,6 +1016,10 @@ ${esc(values[index])}</textarea>`;
     const dirtyClass = state.dirty ? " dirty" : " saved";
     const saveLabel = state.saving ? t("editor.saving") : state.dirty ? t("editor.unsaved") : t("editor.saved");
     const blocksHtml = blocks.map((block, index) => {
+      if (block.image) {
+        const box = block.bbox;
+        return `<img class="ac-figure" src="/api/documents/${esc(document.id)}/figures/${encodeURIComponent(block.id)}?v=${encodeURIComponent(document.updatedAt)}" alt="${esc(t("editor.add_image"))}" draggable="false" style="left:${box.x0 * 100}%;top:${box.y0 * 100}%;width:${(box.x1 - box.x0) * 100}%;height:${(box.y1 - box.y0) * 100}%">`;
+      }
       if (block.kind === "table" && displayGrid(block)) return renderGrid(block, pageWidthPx, pageHeightPx, blockFontSize("paragraph", zoom));
       const box = block.bbox || {};
       const x0 = Math.max(0, Math.min(1, Number(box.x0 ?? 0)));
@@ -877,9 +1031,13 @@ ${esc(values[index])}</textarea>`;
       const zoomFactor = zoom / 100;
       const width = Math.max(1, Math.min(pageWidthPx - left, Math.max(10, 12 * zoomFactor, (x1 - x0) * pageWidthPx + 4 * zoomFactor)));
       const height = Math.max(1, Math.min(pageHeightPx - top, Math.max(10, 12 * zoomFactor, (y1 - y0) * pageHeightPx + 4 * zoomFactor)));
-      const fontSize = blockFontSize(block.kind, zoom);
+      const customSize = Number(block.style?.size_pt);
+      const fontSize = customSize >= 4 && customSize <= 144 ? customSize * scale : blockFontSize(block.kind, zoom);
+      const font = STYLE_FONTS[block.style?.font_family];
+      const color = /^[a-f0-9]{6}$/i.test(block.style?.color_rgb || "") ? `#${block.style.color_rgb}` : "";
+      const customCss = `${font ? `font-family:'${font}';` : ""}${color ? `color:${color};` : ""}`;
       const { bold, italic } = blockFormat(block);
-      return `<textarea class="ac-block ac-kind-${esc(block.kind || "paragraph")}${reviewClass(block)}" spellcheck="false" data-block-id="${esc(block.id)}" data-layout-height="${height.toFixed(1)}" data-max-font="${fontSize.toFixed(1)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id + reviewTitle(block))}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${height.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px;${bold ? "font-weight:bold;" : ""}${italic ? "font-style:italic;" : ""}">
+      return `<textarea class="ac-block ac-kind-${esc(block.kind || "paragraph")}${reviewClass(block)}" spellcheck="false" data-block-id="${esc(block.id)}" data-layout-height="${height.toFixed(1)}" data-max-font="${fontSize.toFixed(1)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id + reviewTitle(block))}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${height.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px;${bold ? "font-weight:bold;" : ""}${italic ? "font-style:italic;" : ""}${customCss}">
 ${esc(blockDraft(block))}</textarea>`;
     }).join("");
     const emptySheet = blocks.length || originalVisible ? "" : `<div class="ac-empty-sheet">${emptyState("▤", t("editor.no_text_layer"), t("editor.no_text_layer_desc"))}</div>`;
@@ -912,6 +1070,8 @@ ${esc(blockDraft(block))}</textarea>`;
         <div class="ac-toolbar-group ac-toolbar-actions">
           <span class="save-state${dirtyClass}" id="save-state">${esc(saveLabel)}</span>
           <button class="button small" id="save-document" ${state.saving ? "disabled" : ""}>${esc(t("editor.save"))}</button>
+          <button class="button secondary small" id="undo-edit" ${state.undoStack.length && !state.structureBusy ? "" : "disabled"} title="${esc(t("editor.undo"))}" aria-label="${esc(t("editor.undo"))}">↶</button>
+          <button class="button secondary small" id="redo-edit" ${state.redoStack.length && !state.structureBusy ? "" : "disabled"} title="${esc(t("editor.redo"))}" aria-label="${esc(t("editor.redo"))}">↷</button>
           <button class="button secondary small" id="export-docx">${esc(t("editor.export_docx"))}</button>
           <button class="button secondary small" id="export-pdf">${esc(t("editor.export_pdf"))}</button>
           ${hasSource ? `<button class="button secondary small" id="export-scan" title="${esc(t(hasDeskewedPages ? "editor.export_aligned_scan_help" : "editor.export_scan_help"))}">${esc(t(hasDeskewedPages ? "editor.export_aligned_scan" : "editor.export_scan"))}</button>` : ""}
@@ -920,11 +1080,15 @@ ${esc(blockDraft(block))}</textarea>`;
         </div>
       </div>
       <div class="ac-edit-tools">
+        ${hasSource ? `<div class="ac-ocr-tools"><input class="input" id="editor-ocr-language" value="${esc(state.ocrLanguage)}" aria-label="${esc(t("editor.ocr_language"))}" maxlength="64"><label class="checkbox-row"><input type="checkbox" id="editor-ocr-enhance" ${state.ocrEnhance ? "checked" : ""}> ${esc(t("editor.ocr_enhance"))}</label><button class="button secondary small" id="editor-ocr-page" ${state.structureBusy ? "disabled" : ""}>${esc(t("editor.ocr_page"))}</button><button class="button secondary small" id="editor-ocr-block" ${state.structureBusy || !state.structureBlock || structureSelection(page)?.image ? "disabled" : ""}>${esc(t("editor.ocr_block"))}</button><button class="button secondary small" id="editor-ocr-missing" ${state.structureBusy ? "disabled" : ""}>${esc(t("editor.ocr_missing"))}</button><button class="button secondary small" id="editor-perspective" aria-pressed="${state.perspectiveOpen}" ${state.structureBusy ? "disabled" : ""}>${esc(t("editor.perspective"))}</button>${state.ocrWorking ? `<span class="help-text" role="status">${esc(t("editor.ocr_working"))}</span>` : ""}</div>` : ""}
         ${hasSource ? `<button class="button secondary small" id="toggle-source" aria-pressed="${originalVisible}">${esc(t(originalVisible ? "editor.show_text" : deskewed ? "editor.show_aligned_source" : "editor.show_source"))}</button>` : ""}
+        <button class="button secondary small" id="toggle-find" aria-pressed="${state.findOpen}">${esc(t("editor.find_replace"))}</button>
+        <button class="button secondary small" id="toggle-structure" aria-pressed="${state.layoutMode}">${esc(t("editor.structure"))}</button>
         ${hasSource ? `<button class="button secondary small" id="toggle-split" aria-pressed="${splitVisible}">${esc(t("editor.split_view"))}</button>` : ""}
         ${reviewWords.length ? `<button class="button secondary small" id="toggle-ocr-review" aria-pressed="${state.showOcrReview}" title="${esc(t("editor.ocr_review_help"))}">${esc(t("editor.ocr_review", { count: reviewWords.length }))}</button>` : ""}
         <button class="button secondary small" id="format-bold" aria-label="${esc(t("editor.bold"))}" aria-pressed="${!!chosenFormat.bold}" ${chosen && !originalVisible ? "" : "disabled"}><strong>B</strong></button>
         <button class="button secondary small" id="format-italic" aria-label="${esc(t("editor.italic"))}" aria-pressed="${!!chosenFormat.italic}" ${chosen && !originalVisible ? "" : "disabled"}><em>I</em></button>
+        ${renderFontControls(chosen, originalVisible)}
         <button class="button secondary small" id="ink-draw" aria-pressed="${state.inkMode === "draw"}">✎ ${esc(t("editor.sign"))}</button>
         <button class="button secondary small" id="ink-move" aria-pressed="${state.inkMode === "move"}" ${signature ? "" : "disabled"}>${esc(t("editor.move_ink"))}</button>
         <button class="button secondary small" id="ink-smaller" ${signature ? "" : "disabled"} aria-label="${esc(t("editor.smaller_ink"))}">− ${esc(t("editor.ink_size"))}</button>
@@ -934,12 +1098,16 @@ ${esc(blockDraft(block))}</textarea>`;
         ${deskewed ? `<span class="help-text" id="deskew-info">${esc(t("editor.deskewed", { angle: Math.abs(page.deskew_angle_deg).toFixed(1) }))}</span>` : ""}
         <span class="help-text" id="ink-hint">${esc(t(state.inkMode === "draw" ? "editor.ink_help" : state.inkMode === "move" ? "editor.ink_move_help" : originalVisible ? deskewed ? "editor.aligned_source_help" : "editor.source_help" : "editor.edit_help"))}</span>
       </div>
+      ${renderFindTools()}
+      ${state.perspectiveOpen ? `<section class="ac-structure-tools" aria-label="${esc(t("editor.perspective"))}"><span class="help-text">${esc(t("editor.perspective_help", { count: state.perspectivePoints.length }))}</span><button class="button secondary small" id="perspective-reset">${esc(t("editor.reset_points"))}</button><button class="button small" id="perspective-apply" ${state.structureBusy || state.perspectivePoints.length !== 4 ? "disabled" : ""}>${esc(t("editor.apply"))}</button><button class="button ghost small" id="perspective-close">${esc(t("common.cancel"))}</button></section>` : ""}
+      ${renderStructureTools(page, pages.length, pageIndex)}
       <div class="ac-body${state.editorPanelOpen ? " panel-open" : ""}">
         <aside class="ac-thumbs" aria-label="${esc(t("editor.pages"))}">${thumbs}</aside>
         <section class="ac-canvas" id="editor-canvas">
-          ${splitVisible ? `<div class="ac-pair"><div class="ac-pair-column"><div class="ac-pair-label">${esc(t(deskewed ? "editor.show_aligned_source" : "editor.source_image"))}</div><div class="ac-reference-sheet" style="width:${pageWidthPx.toFixed(1)}px;height:${pageHeightPx.toFixed(1)}px">${sourceHtml}</div></div><div class="ac-pair-column"><div class="ac-pair-label">${esc(t("editor.editable_text"))}</div>` : ""}
+          ${splitVisible ? `<div class="ac-pair"><div class="ac-pair-column"><div class="ac-pair-label">${esc(t(page.perspective_corrected ? "editor.corrected_source" : deskewed ? "editor.show_aligned_source" : "editor.source_image"))}</div><div class="ac-reference-sheet" style="width:${pageWidthPx.toFixed(1)}px;height:${pageHeightPx.toFixed(1)}px">${sourceHtml}</div></div><div class="ac-pair-column"><div class="ac-pair-label">${esc(t("editor.editable_text"))}</div>` : ""}
           <div class="ac-sheet" data-page="${pageIndex}" style="width:${pageWidthPx.toFixed(1)}px;height:${pageHeightPx.toFixed(1)}px">
             ${originalVisible ? sourceHtml : blocksHtml}${emptySheet}
+            ${!originalVisible ? renderGeometry(page) : ""}
             <svg id="ink-overlay" class="ac-ink ac-ink-${state.inkMode}" viewBox="0 0 ${pointWidth} ${pointHeight}" preserveAspectRatio="none" aria-hidden="true"><g fill="none" stroke="#12254d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inkPaths(signature, pointWidth, pointHeight)}</g></svg>
           </div>
           ${splitVisible ? "</div></div>" : ""}
@@ -1003,6 +1171,12 @@ ${esc(blockDraft(block))}</textarea>`;
       const button = documentElement(`format-${style}`);
       if (button) { button.disabled = !block || state.sourceView; button.setAttribute("aria-pressed", String(!!(block && blockFormat(block)[style]))); }
     }
+    const style = block?.style || {};
+    const values = { "style-font": style.font_family || "", "style-size": style.size_pt ?? "", "style-color": `#${/^[a-f0-9]{6}$/i.test(style.color_rgb || "") ? style.color_rgb : "172536"}` };
+    for (const [id, value] of Object.entries(values)) { const field = documentElement(id); if (field) { field.disabled = !block || state.sourceView; field.value = value; } }
+    for (const id of ["style-apply", "style-reset"]) { const button = documentElement(id); if (button) button.disabled = !block || state.sourceView; }
+    const ocrBlock = documentElement("editor-ocr-block");
+    if (ocrBlock) ocrBlock.disabled = state.structureBusy || !state.structureBlock;
   }
 
   function attachInkHandlers() {
@@ -1016,7 +1190,7 @@ ${esc(blockDraft(block))}</textarea>`;
       markEditorDirty();
       render();
     };
-    const mode = (value) => { state.inkMode = state.inkMode === value ? "off" : value; render(); };
+    const mode = (value) => { state.inkMode = state.inkMode === value ? "off" : value; state.layoutMode = false; render(); };
     documentElement("ink-draw").addEventListener("click", () => mode("draw"));
     documentElement("ink-move").addEventListener("click", () => mode("move"));
     documentElement("ink-undo").addEventListener("click", () => {
@@ -1085,6 +1259,88 @@ ${esc(blockDraft(block))}</textarea>`;
     overlay.addEventListener("pointercancel", () => { pointer = null; draft = current(); preview(); });
   }
 
+  function attachStructureHandlers() {
+    if (!state.currentDocument) return;
+    const on = (id, handler) => documentElement(id)?.addEventListener("click", handler);
+    on("toggle-structure", () => { state.layoutMode = !state.layoutMode; state.inkMode = "off"; state.sourceView = false; state.perspectiveOpen = false; state.perspectivePoints = []; render(); });
+    on("undo-edit", () => undoOrRedo("undo"));
+    on("redo-edit", () => undoOrRedo("redo"));
+    if (!state.layoutMode) return;
+    const index = editorPageIndex(state.currentDocument);
+    const page = state.currentDocument.spec.pages[index];
+    const block = () => structureSelection(page);
+    const number = (id) => Number(documentElement(id)?.value);
+    const edit = (action, data, after) => mutateStructure({ action, ...data }, after);
+    const blockEdit = (action, data = {}) => { if (block()) edit(action, { blockId: block().id, ...data }); };
+    const newBounds = { x0: .15, y0: .15, x1: .85, y1: .23 };
+    const selectNew = (document) => { state.structureBlock = document.spec.pages[index].blocks.at(-1)?.id; };
+    on("struct-add-text", () => edit("addBlock", { page: index, kind: "paragraph", text: t("editor.new_text"), bbox: newBounds }, selectNew));
+    on("struct-add-heading", () => edit("addBlock", { page: index, kind: "heading", text: t("editor.new_heading"), bbox: newBounds }, selectNew));
+    on("struct-add-table", () => edit("addTable", { page: index, rows: 3, columns: 3, bbox: { ...newBounds, y1: .45 } }, selectNew));
+    on("struct-add-image", () => documentElement("struct-image-input")?.click());
+    documentElement("struct-image-input")?.addEventListener("change", async (event) => {
+      const file = event.target.files?.[0]; if (!file || !await prepareStructureEdit() || state.structureBusy) return;
+      const current = state.currentDocument;
+      state.structureBusy = true;
+      const form = new FormData(); form.append("file", file, file.name);
+      try {
+        const response = await api(`/api/documents/${encodeURIComponent(current.id)}/figures?page=${index}&baseUpdatedAt=${current.updatedAt}`, { method: "POST", body: form });
+        if (state.currentDocument?.id !== current.id) return;
+        state.currentDocument = response.document; recordRevision(response, t("editor.add_image")); selectNew(response.document);
+      } catch (error) { notify(error.message, true); }
+      finally { state.structureBusy = false; render(); }
+    });
+    on("struct-delete-block", () => { if (block()) edit("deleteBlock", { blockId: block().id }, () => { state.structureBlock = null; state.structureCell = null; }); });
+    on("struct-bounds", () => {
+      const x0 = number("struct-x") / 100, y0 = number("struct-y") / 100;
+      blockEdit("setBounds", { bbox: { x0, y0, x1: Math.min(1, x0 + number("struct-w") / 100), y1: Math.min(1, y0 + number("struct-h") / 100) } });
+    });
+    on("struct-table-size", () => {
+      const rows = number("struct-rows"), columns = number("struct-columns");
+      if ((rows < block().table.rows.length - 1 || columns < block().table.columns.length - 1) && !window.confirm(t("editor.confirm_table_shrink"))) return;
+      blockEdit("resizeTable", { rows, columns });
+    });
+    on("struct-merge", () => blockEdit("mergeCells", { row: number("struct-merge-row") - 1, column: number("struct-merge-column") - 1, rowSpan: number("struct-row-span"), columnSpan: number("struct-column-span") }));
+    on("struct-split", () => blockEdit("splitCell", { row: number("struct-merge-row") - 1, column: number("struct-merge-column") - 1 }));
+    on("struct-page-back", () => edit("movePage", { from: index, to: index - 1 }, () => { state.editorPage = index - 1; }));
+    on("struct-page-forward", () => edit("movePage", { from: index, to: index + 1 }, () => { state.editorPage = index + 1; }));
+    on("struct-page-rotate", () => edit("rotatePage", { page: index }));
+    on("struct-page-delete", () => { if (window.confirm(t("editor.confirm_page_delete"))) edit("deletePage", { page: index }, () => { state.structureBlock = null; state.structureCell = null; }); });
+    document.querySelectorAll("[data-geometry-block]").forEach((element) => {
+      const target = page.blocks.find((block) => block.id === element.dataset.geometryBlock);
+      let drag = null;
+      const select = () => { state.structureBlock = target.id; state.structureCell = null; };
+      element.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); render(); } });
+      element.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || state.structureBusy) return;
+        select();
+        drag = { startX: event.clientX, startY: event.clientY, rect: element.closest(".ac-sheet").getBoundingClientRect(), resize: event.target.classList.contains("ac-geometry-resize"), pointer: event.pointerId, bbox: target.bbox, moved: false };
+        element.setPointerCapture(event.pointerId);
+        event.preventDefault();
+      });
+      element.addEventListener("pointermove", (event) => {
+        if (!drag || drag.pointer !== event.pointerId) return;
+        const dx = (event.clientX - drag.startX) / drag.rect.width, dy = (event.clientY - drag.startY) / drag.rect.height;
+        const box = target.bbox;
+        if (Math.abs(dx) + Math.abs(dy) > .005) drag.moved = true;
+        if (drag.resize) drag.bbox = { ...box, x1: Math.min(1, Math.max(box.x0 + .005, box.x1 + dx)), y1: Math.min(1, Math.max(box.y0 + .005, box.y1 + dy)) };
+        else {
+          const x = Math.max(-box.x0, Math.min(1 - box.x1, dx)), y = Math.max(-box.y0, Math.min(1 - box.y1, dy));
+          drag.bbox = { x0: box.x0 + x, y0: box.y0 + y, x1: box.x1 + x, y1: box.y1 + y };
+        }
+        const moved = drag.bbox;
+        Object.assign(element.style, { left: `${moved.x0 * 100}%`, top: `${moved.y0 * 100}%`, width: `${(moved.x1 - moved.x0) * 100}%`, height: `${(moved.y1 - moved.y0) * 100}%` });
+      });
+      element.addEventListener("pointerup", (event) => {
+        if (!drag || drag.pointer !== event.pointerId) return;
+        const done = drag; drag = null;
+        if (done.moved) edit("setBounds", { blockId: target.id, bbox: done.bbox });
+        else render();
+      });
+      element.addEventListener("pointercancel", () => { drag = null; render(); });
+    });
+  }
+
   function attachHandlers() {
     document.getElementById("upload-form")?.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -1127,16 +1383,7 @@ ${esc(blockDraft(block))}</textarea>`;
     document.querySelectorAll("[data-cell-block]").forEach((element) => element.addEventListener("input", () => {
       const page = state.currentDocument.spec.pages[editorPageIndex(state.currentDocument)];
       const block = page.blocks.find((block) => block.id === element.dataset.cellBlock);
-      const cells = tableCells(block).slice();
-      cells[Number(element.dataset.cellIndex)] = element.value;
-      if (block.table) state.draft.set(block.id, cells);
-      else {
-        const grid = displayGrid(block);
-        const columns = grid.columns.length - 1;
-        const rows = [];
-        for (let i=0; i<cells.length; i+=columns) rows.push(cells.slice(i,i+columns).map((text)=>text.replace(/[\t\r\n]/g," ")).join("\t"));
-        state.draft.set(block.id, rows.join("\n"));
-      }
+      setFieldDraft({ block, cell: Number(element.dataset.cellIndex) }, element.value);
       markEditorDirty();
     }));
     document.querySelectorAll(".ac-block, .ac-cell").forEach((element) => {
@@ -1148,10 +1395,15 @@ ${esc(blockDraft(block))}</textarea>`;
     });
     document.querySelectorAll("[data-block-id]").forEach((input) => input.addEventListener("focus", () => {
       state.selectedBlock = input.dataset.blockId;
+      state.structureBlock = input.dataset.blockId;
+      state.structureCell = null;
       refreshFormatButtons();
     }));
     document.querySelectorAll("[data-cell-block]").forEach((input) => input.addEventListener("focus", () => {
-      state.selectedBlock = null; refreshFormatButtons();
+      state.selectedBlock = null;
+      state.structureBlock = input.dataset.cellBlock;
+      state.structureCell = Number(input.dataset.cellIndex);
+      refreshFormatButtons();
     }));
     for (const style of ["bold", "italic"]) {
       const button = documentElement(`format-${style}`);
@@ -1170,9 +1422,38 @@ ${esc(blockDraft(block))}</textarea>`;
         refreshFormatButtons(); markEditorDirty();
       });
     }
+    documentElement("style-apply")?.addEventListener("click", () => {
+      const block = selectedBlock(); if (!block) return;
+      const family = documentElement("style-font").value || null;
+      const size = documentElement("style-size").value;
+      const color = documentElement("style-color").value.slice(1);
+      mutateStructure({ action: "setStyle", blockId: block.id, style: { font_family: family, size_pt: size ? Number(size) : null, color_rgb: color } });
+    });
+    documentElement("style-reset")?.addEventListener("click", () => { const block = selectedBlock(); if (block) mutateStructure({ action: "setStyle", blockId: block.id, style: null }); });
     attachInkHandlers();
-    document.getElementById("toggle-source")?.addEventListener("click", () => { state.sourceView = !state.sourceView; state.splitView = false; render(); });
-    document.getElementById("toggle-split")?.addEventListener("click", () => { state.splitView = !state.splitView; state.sourceView = false; render(); });
+    attachStructureHandlers();
+    attachFindHandlers();
+    documentElement("editor-ocr-language")?.addEventListener("input", (event) => { state.ocrLanguage = event.target.value; });
+    documentElement("editor-ocr-enhance")?.addEventListener("change", (event) => { state.ocrEnhance = event.target.checked; });
+    documentElement("editor-ocr-page")?.addEventListener("click", () => runEditorOcr("page"));
+    documentElement("editor-ocr-block")?.addEventListener("click", () => runEditorOcr("block"));
+    documentElement("editor-ocr-missing")?.addEventListener("click", () => runEditorOcr("missing"));
+    documentElement("editor-perspective")?.addEventListener("click", () => {
+      state.perspectiveOpen = !state.perspectiveOpen;
+      state.perspectivePoints = [];
+      state.sourceView = state.perspectiveOpen; state.splitView = false; state.layoutMode = false; state.inkMode = "off"; render();
+    });
+    documentElement("perspective-reset")?.addEventListener("click", () => { state.perspectivePoints = []; render(); });
+    documentElement("perspective-close")?.addEventListener("click", () => { state.perspectiveOpen = false; state.perspectivePoints = []; render(); });
+    documentElement("perspective-apply")?.addEventListener("click", () => runEditorOcr("perspective"));
+    if (state.perspectiveOpen) document.querySelector(".ac-source-perspective")?.addEventListener("click", (event) => {
+      if (state.perspectivePoints.length >= 4) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      state.perspectivePoints.push({ x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) });
+      render();
+    });
+    document.getElementById("toggle-source")?.addEventListener("click", () => { state.sourceView = !state.sourceView; state.splitView = false; state.perspectiveOpen = false; state.perspectivePoints = []; if (state.sourceView) state.layoutMode = false; render(); });
+    document.getElementById("toggle-split")?.addEventListener("click", () => { state.splitView = !state.splitView; state.sourceView = false; state.perspectiveOpen = false; state.perspectivePoints = []; render(); });
     document.getElementById("toggle-ocr-review")?.addEventListener("click", () => { state.showOcrReview = !state.showOcrReview; render(); });
     document.querySelectorAll("[data-review-block]").forEach((marker) => marker.addEventListener("click", () => {
       const { reviewBlock, reviewCell, reviewWord } = marker.dataset;
@@ -1318,6 +1599,17 @@ ${esc(blockDraft(block))}</textarea>`;
     state.sourceView = false;
     state.splitView = false;
     state.showOcrReview = true;
+    state.layoutMode = false;
+    state.structureBlock = null;
+    state.structureCell = null;
+    state.undoStack = [];
+    state.redoStack = [];
+    state.findOpen = false;
+    state.findQuery = "";
+    state.replaceQuery = "";
+    state.findIndex = -1;
+    state.perspectiveOpen = false;
+    state.perspectivePoints = [];
     render();
     try {
       const [{ document }, revisions] = await Promise.all([
@@ -1326,6 +1618,8 @@ ${esc(blockDraft(block))}</textarea>`;
       ]);
       if (getRoute().id !== id) return;
       state.currentDocument = document;
+      state.ocrLanguage = document.language && document.language !== "und" ? document.language : state.data.settings?.defaultLanguage || "ru,en";
+      state.ocrEnhance = false;
       state.revisions = revisions.revisions || [];
       state.draft.clear();
       state.signatureDrafts.clear();
@@ -1347,6 +1641,7 @@ ${esc(blockDraft(block))}</textarea>`;
 
   function markEditorDirty() {
     state.dirty = true;
+    if (state.findOpen) updateFindCount();
     const label = document.getElementById("save-state");
     if (label) { label.textContent = t("editor.unsaved"); label.className = "save-state dirty"; }
     clearTimeout(state.autosaveTimer);
@@ -1398,11 +1693,11 @@ ${esc(blockDraft(block))}</textarea>`;
     state.savePromise = (async () => {
       try {
         const response = await api(`/api/documents/${encodeURIComponent(current.id)}`, {
-          method: "PATCH", body: { edits, signatures, title: newTitle, note },
+          method: "PATCH", body: { baseUpdatedAt: current.updatedAt, edits, signatures, title: newTitle, note },
         });
         if (state.currentDocument?.id !== current.id) return;
         state.currentDocument = response.document;
-        if (response.revisionId) state.revisions = [{ id: response.revisionId, createdAt: Date.now(), note, editsCount: response.applied }, ...state.revisions];
+        if (response.revisionId) recordRevision(response, note);
         acknowledge();
         status(t(state.dirty ? "editor.unsaved" : "editor.saved"));
         const count = document.querySelector("#toggle-revisions .ac-count");
@@ -1425,36 +1720,90 @@ ${esc(blockDraft(block))}</textarea>`;
 
   function documentElement(id) { return document.getElementById(id); }
 
-  async function restoreRevision(revisionId) {
+  function refreshUndoButtons() {
+    const undo = documentElement("undo-edit");
+    const redo = documentElement("redo-edit");
+    if (undo) undo.disabled = !state.undoStack.length || state.structureBusy;
+    if (redo) redo.disabled = !state.redoStack.length || state.structureBusy;
+  }
+
+  function recordRevision(response, note, mode = "normal") {
+    if (!response.revisionId) return;
+    state.revisions.push({ id: response.revisionId, createdAt: response.document.updatedAt, note, editsCount: response.applied });
+    if (mode === "undo") state.redoStack.push(response.revisionId);
+    else if (mode === "redo") state.undoStack.push(response.revisionId);
+    else { state.undoStack.push(response.revisionId); state.redoStack = []; }
+    refreshUndoButtons();
+  }
+
+  async function prepareStructureEdit() {
+    if (state.structureBusy || !state.currentDocument) return false;
+    const id = state.currentDocument.id;
+    if (state.dirty || state.savePromise) await saveDocument(false);
+    return !state.dirty && state.currentDocument?.id === id && !state.structureBusy;
+  }
+
+  async function mutateStructure(edit, after) {
+    if (!await prepareStructureEdit() || state.structureBusy) return;
     const current = state.currentDocument;
-    if (!current || !safeId(revisionId)) return;
-    if (state.dirty && !window.confirm(t("editor.confirm_restore"))) return;
-    if (state.savePromise) await state.savePromise;
+    state.structureBusy = true;
+    refreshUndoButtons();
     try {
-      const response = await api(`/api/documents/${encodeURIComponent(current.id)}/revisions/${encodeURIComponent(revisionId)}`);
-      const snapshot = response.revision.snapshot;
-      state.draft.clear();
-      state.signatureDrafts.clear();
-      state.formatDrafts.clear();
-      state.selectedBlock = null;
-      const before = new Map();
-      for (const page of snapshot.spec.pages || []) for (const block of page.blocks || []) before.set(block.id, block);
-      for (const [index, page] of (current.spec.pages || []).entries()) {
-        for (const block of page.blocks || []) {
-          const original = before.get(block.id);
-          if (original) {
-            state.draft.set(block.id, original.table ? original.table.cells.map((cell) => cell.text) : original.text);
-            if (block.kind !== "table") state.formatDrafts.set(block.id, blockFormat(original));
-          }
-        }
-        state.signatureDrafts.set(index, snapshot.spec.pages[index]?.signature ?? null);
-      }
-      state.draft.set("__title", snapshot.title);
-      state.dirty = true;
-      render();
-      markEditorDirty();
+      const response = await api(`/api/documents/${encodeURIComponent(current.id)}/structure`, { method: "POST", body: { baseUpdatedAt: current.updatedAt, ...edit } });
+      if (state.currentDocument?.id !== current.id) return;
+      state.currentDocument = response.document;
+      recordRevision(response, t("editor.structure"));
+      if (after) after(response.document);
+      state.editorPage = editorPageIndex(response.document);
+    } catch (error) { notify(error.message, true); }
+    finally { state.structureBusy = false; render(); }
+  }
+
+  async function runEditorOcr(mode) {
+    if (mode !== "missing" && !window.confirm(t("editor.ocr_confirm"))) return;
+    if (!await prepareStructureEdit() || state.structureBusy) return;
+    const current = state.currentDocument;
+    const page = editorPageIndex(current);
+    const blockId = mode === "block" ? state.structureBlock : null;
+    const corners = mode === "perspective" ? state.perspectivePoints.slice() : null;
+    if ((mode === "block" && !blockId) || (corners && corners.length !== 4)) return;
+    state.structureBusy = true; state.ocrWorking = true; render();
+    try {
+      const response = await api(`/api/documents/${encodeURIComponent(current.id)}/ocr`, { method: "POST", body: { baseUpdatedAt: current.updatedAt, page, blockId, missingOnly: mode === "missing", enhance: state.ocrEnhance, language: state.ocrLanguage, corners } });
+      if (state.currentDocument?.id !== current.id) return;
+      state.currentDocument = response.document;
+      recordRevision(response, t("editor.ocr_page"));
+      state.structureBlock = null; state.structureCell = null; state.selectedBlock = null;
+      if (mode === "perspective") { state.perspectiveOpen = false; state.perspectivePoints = []; }
+      notify(t("editor.ocr_finished"));
+    } catch (error) { notify(error.message, true); }
+    finally { state.structureBusy = false; state.ocrWorking = false; render(); }
+  }
+
+  async function restoreRevision(revisionId, mode = "normal") {
+    if (!safeId(revisionId) || !await prepareStructureEdit() || state.structureBusy) return;
+    const current = state.currentDocument;
+    state.structureBusy = true;
+    refreshUndoButtons();
+    try {
+      const response = await api(`/api/documents/${encodeURIComponent(current.id)}/revisions/${encodeURIComponent(revisionId)}/restore`, { method: "POST", body: { baseUpdatedAt: current.updatedAt } });
+      if (state.currentDocument?.id !== current.id) return;
+      state.currentDocument = response.document;
+      if (mode === "undo") state.undoStack.pop();
+      if (mode === "redo") state.redoStack.pop();
+      recordRevision(response, t("editor.revision_loaded"), mode);
+      state.editorPage = editorPageIndex(response.document);
+      state.structureBlock = null;
+      state.structureCell = null;
       notify(t("editor.revision_loaded"));
     } catch (error) { notify(error.message || t("editor.revision_failed"), true); }
+    finally { state.structureBusy = false; render(); }
+  }
+
+  async function undoOrRedo(mode) {
+    if (!await prepareStructureEdit()) return;
+    const stack = mode === "undo" ? state.undoStack : state.redoStack;
+    if (stack.length) await restoreRevision(stack.at(-1), mode);
   }
 
   async function exportDocument(format) {
@@ -1506,6 +1855,13 @@ ${esc(blockDraft(block))}</textarea>`;
     window.addEventListener("keydown", (event) => {
       if (state.currentDocument && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault(); saveDocument();
+      }
+      if (state.currentDocument && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault(); state.findOpen = true; render(); documentElement("editor-find-query")?.focus();
+      }
+      if (state.currentDocument && (event.ctrlKey || event.metaKey) && !event.target.matches?.("input, textarea, [contenteditable]")) {
+        const key = event.key.toLowerCase();
+        if (key === "z" || key === "y") { event.preventDefault(); undoOrRedo(key === "y" || event.shiftKey ? "redo" : "undo"); }
       }
     });
     window.addEventListener("beforeunload", (event) => {

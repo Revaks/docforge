@@ -117,6 +117,33 @@ pub fn write_searchable_pdf_with_font(
             path: image_path.to_path_buf(),
             source,
         })?;
+        let raster = crate::editor::rotate_source_image(raster, page.rotation_quarters);
+        let raster = if page.blocks.iter().any(|block| block.image.is_some()) {
+            let mut raster = raster.to_rgba8();
+            for block in page.blocks.iter().filter(|block| block.image.is_some()) {
+                let figure = crate::editor::load_figure(block).map_err(|source| {
+                    SearchablePdfError::Image {
+                        path: PathBuf::from(&block.image.as_ref().unwrap().path),
+                        source,
+                    }
+                })?;
+                let x = (block.bbox.x0.clamp(0.0, 1.0) * raster.width() as f32).round() as i64;
+                let y = (block.bbox.y0.clamp(0.0, 1.0) * raster.height() as f32).round() as i64;
+                let width = (block.bbox.width().clamp(0.0, 1.0) * raster.width() as f32)
+                    .round()
+                    .max(1.0) as u32;
+                let height = (block.bbox.height().clamp(0.0, 1.0) * raster.height() as f32)
+                    .round()
+                    .max(1.0) as u32;
+                let figure = figure
+                    .resize_exact(width, height, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8();
+                image::imageops::overlay(&mut raster, &figure, x, y);
+            }
+            DynamicImage::ImageRgba8(raster)
+        } else {
+            raster
+        };
         let (pixel_width, pixel_height, compressed_image) = compress_rgb_image(raster)?;
         let image_id = pdf.add_stream(
             &format!(

@@ -30,6 +30,8 @@ pub enum EpubError {
     /// The package contains more entries than the ZIP32 directory supports.
     #[error("EPUB package contains too many files")]
     TooManyEntries,
+    #[error("could not read figure image: {0}")]
+    Figure(String),
 }
 
 #[derive(Debug)]
@@ -53,6 +55,7 @@ struct Chapter {
     title: String,
     content: String,
     signature: Option<Vec<u8>>,
+    figures: Vec<(String, Vec<u8>)>,
 }
 
 /// Builds an EPUB 3 archive from a [`DocumentSpec`].
@@ -70,7 +73,7 @@ pub fn write_epub(document: &DocumentSpec) -> Result<Vec<u8>, EpubError> {
     } else {
         document.language.trim()
     };
-    let chapters = build_chapters(document, title);
+    let chapters = build_chapters(document, title)?;
     let identifier = content_identifier(document);
 
     let mut entries = Vec::with_capacity(chapters.len() + 5);
@@ -96,6 +99,12 @@ pub fn write_epub(document: &DocumentSpec) -> Result<Vec<u8>, EpubError> {
     });
 
     for chapter in &chapters {
+        for (filename, png) in &chapter.figures {
+            entries.push(ZipEntry {
+                name: format!("OEBPS/{filename}"),
+                content: png.clone(),
+            });
+        }
         if let Some(signature) = &chapter.signature {
             entries.push(ZipEntry {
                 name: format!("OEBPS/{}-ink.png", chapter.id),
@@ -111,15 +120,19 @@ pub fn write_epub(document: &DocumentSpec) -> Result<Vec<u8>, EpubError> {
     write_store_archive(&entries)
 }
 
-fn build_chapters(document: &DocumentSpec, fallback_title: &str) -> Vec<Chapter> {
+fn build_chapters(
+    document: &DocumentSpec,
+    fallback_title: &str,
+) -> Result<Vec<Chapter>, EpubError> {
     if document.pages.is_empty() {
-        return vec![Chapter {
+        return Ok(vec![Chapter {
             id: "chapter-001".to_string(),
             file_name: "chapter-001.xhtml".to_string(),
             title: fallback_title.to_string(),
             content: "<p>Документ не содержит страниц.</p>".to_string(),
             signature: None,
-        }];
+            figures: vec![],
+        }]);
     }
 
     document
@@ -135,30 +148,36 @@ fn build_chapters(document: &DocumentSpec, fallback_title: &str) -> Vec<Chapter>
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Страница {}", page.index + 1));
-            let content = blocks_xhtml(&page.blocks);
+            let number = ordinal + 1;
+            let mut figures = Vec::new();
+            let content = blocks_xhtml(&page.blocks, number, &mut figures)?;
             let mut content = if content.trim().is_empty() {
                 "<p>Страница не содержит текста.</p>".to_string()
             } else {
                 content
             };
-            let number = ordinal + 1;
             let signature = crate::signature::png(page).map(|(bbox, png)| {
                 write!(content, r#"<p><img src="chapter-{number:03}-ink.png" alt="Signature" style="width:{:.2}%; margin-left:{:.2}%;"/></p>"#, bbox.width()*100.0,bbox.x0*100.0).unwrap();
                 png
             });
 
-            Chapter {
+            Ok(Chapter {
                 id: format!("chapter-{number:03}"),
                 file_name: format!("chapter-{number:03}.xhtml"),
                 title,
                 content,
                 signature,
-            }
+                figures,
+            })
         })
         .collect()
 }
 
-fn blocks_xhtml(blocks: &[Block]) -> String {
+fn blocks_xhtml(
+    blocks: &[Block],
+    chapter: usize,
+    figures: &mut Vec<(String, Vec<u8>)>,
+) -> Result<String, EpubError> {
     let mut result = String::new();
     let mut in_list = false;
 
@@ -203,6 +222,13 @@ fn blocks_xhtml(blocks: &[Block]) -> String {
                     result.push_str(&table_xhtml(&block.text));
                 }
             }
+            BlockKind::Figure if block.image.is_some() => {
+                let filename = format!("chapter-{chapter:03}-figure-{}.png", figures.len() + 1);
+                let png = crate::editor::figure_png(block)
+                    .map_err(|error| EpubError::Figure(error.to_string()))?;
+                write!(result, r#"<figure><img src="{filename}" alt="Figure" style="width:{:.2}%;"/></figure>"#, block.bbox.width() * 100.0).unwrap();
+                figures.push((filename, png));
+            }
             BlockKind::Figure | BlockKind::Caption => {
                 result.push_str("<p class=\"caption\">");
                 result.push_str(&text);
@@ -225,10 +251,31 @@ fn blocks_xhtml(blocks: &[Block]) -> String {
         result.push_str("</ul>\n");
     }
 
-    result
+    Ok(result)
 }
 
 fn formatted_text(block: &Block) -> String {
+    let mut css = String::new();
+    if let Some(style) = block.style.as_ref().filter(|style| style.is_valid()) {
+        if let Some(family) = style.font_family {
+            let _ = write!(css, "font-family:'{}';", family.name());
+        }
+        if let Some(size) = style.size_pt {
+            let _ = write!(css, "font-size:{size}pt;");
+        }
+        if let Some(color) = &style.color_rgb {
+            let _ = write!(css, "color:#{color};");
+        }
+    }
+    let content = formatted_spans(block);
+    if css.is_empty() {
+        content
+    } else {
+        format!("<span style=\"{}\">{content}</span>", escape_xml(&css))
+    }
+}
+
+fn formatted_spans(block: &Block) -> String {
     if block.spans.is_empty()
         || block
             .spans
@@ -340,6 +387,15 @@ fn package_xml(
     )
     .expect("writing into a String cannot fail");
     for chapter in chapters {
+        for (index, (filename, _)) in chapter.figures.iter().enumerate() {
+            writeln!(
+                result,
+                r#"<item id="{}-figure-{}" href="{filename}" media-type="image/png"/>"#,
+                chapter.id,
+                index + 1
+            )
+            .unwrap();
+        }
         if chapter.signature.is_some() {
             writeln!(
                 result,

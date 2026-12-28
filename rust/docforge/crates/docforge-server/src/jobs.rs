@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use docforge_core::{
     compare_documents, compare_page_images, digitize_path_with_progress, load_raster_page,
     page_count, render_page, write_docx, write_epub, write_searchable_pdf, ComparisonReport,
-    PageComparison, TesseractCli, COMPARE_PAGE_RENDER_WIDTH,
+    PageComparison, COMPARE_PAGE_RENDER_WIDTH,
 };
 use image::DynamicImage;
 use serde_json::{json, Value};
@@ -223,8 +223,12 @@ fn generate_export(
                         .as_ref()
                         .filter(|_| document.kind == "pdf")
                         .ok_or("No source scan for this page")?;
-                    let raster =
-                        render_page(Path::new(source), index, 1800).map_err(|e| e.to_string())?;
+                    let raster = render_page(
+                        Path::new(source),
+                        page.source_page_index.unwrap_or(index),
+                        1800,
+                    )
+                    .map_err(|e| e.to_string())?;
                     let path = work_dir.join(format!("source-{index}.png"));
                     raster.save(&path).map_err(|e| e.to_string())?;
                     page.image = Some(docforge_core::ImageRef::new(
@@ -324,13 +328,14 @@ async fn run_digitize(
     let worker_result = task::spawn_blocking(move || {
         fs::create_dir_all(&assets_for_worker).map_err(|error| error.to_string())?;
         let asset_anchor = assets_for_worker.join("digitized.pdf");
-        let engine = TesseractCli::new().with_cancel(cancel_for_engine);
+        let engine = docforge_core::ocr::configured_ocr_engine(Some(cancel_for_engine))
+            .map_err(|error| error.to_string())?;
         let mut spec = digitize_path_with_progress(
             &source_for_worker,
             &asset_anchor,
             &language_for_worker,
             dpi,
-            &engine,
+            engine.as_ref(),
             move |done, total| {
                 let _ = progress_tx.send((done, total));
             },
@@ -562,7 +567,38 @@ fn load_document_pages(
             .upload_file(upload)
             .map_err(|error| error.to_string())?;
         match upload.extension.as_str() {
-            "pdf" => return render_pdf_pages(&path),
+            "pdf" if document.kind == "pdf" => {
+                if document.spec.pages.len() > PAGE_LIMIT {
+                    return Err(format!(
+                        "page comparison is limited to {PAGE_LIMIT} pages per document"
+                    ));
+                }
+                return document
+                    .spec
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .map(|(index, page)| {
+                        (if let Some(source) = &page.image {
+                            load_raster_page(Path::new(&source.path))
+                        } else {
+                            render_page(
+                                &path,
+                                page.source_page_index.unwrap_or(index),
+                                COMPARE_PAGE_RENDER_WIDTH,
+                            )
+                            .map_err(docforge_core::CompareError::from)
+                        })
+                        .map(|image| {
+                            docforge_core::editor::rotate_source_image(
+                                image,
+                                page.rotation_quarters,
+                            )
+                        })
+                        .map_err(|error| error.to_string())
+                    })
+                    .collect();
+            }
             "docx" => {
                 fs::create_dir_all(work_dir).map_err(|error| error.to_string())?;
                 let docx = write_docx(&document.spec).map_err(|error| error.to_string())?;
@@ -571,11 +607,18 @@ fn load_document_pages(
                 fs::write(&pdf_path, pdf).map_err(|error| error.to_string())?;
                 return render_pdf_pages(&pdf_path);
             }
-            _ => {
-                return Ok(vec![
-                    load_raster_page(&path).map_err(|error| error.to_string())?
-                ])
+            _ if document.kind != "digitized" => {
+                let image = load_raster_page(&path).map_err(|error| error.to_string())?;
+                let turns = document
+                    .spec
+                    .pages
+                    .first()
+                    .map_or(0, |page| page.rotation_quarters);
+                return Ok(vec![docforge_core::editor::rotate_source_image(
+                    image, turns,
+                )]);
             }
+            _ => {}
         }
     }
 
@@ -585,10 +628,12 @@ fn load_document_pages(
             .image
             .as_ref()
             .ok_or_else(|| format!("document {} has no raster pages", document.id))?;
-        pages.push(
-            image::open(&image_ref.path)
-                .map_err(|error| format!("could not load page image: {error}"))?,
-        );
+        let image = image::open(&image_ref.path)
+            .map_err(|error| format!("could not load page image: {error}"))?;
+        pages.push(docforge_core::editor::rotate_source_image(
+            image,
+            page.rotation_quarters,
+        ));
     }
     Ok(pages)
 }

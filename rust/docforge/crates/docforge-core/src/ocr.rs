@@ -1,5 +1,5 @@
 //! OCR abstraction and the Tesseract TSV adapter.
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -54,11 +54,11 @@ pub struct OcrParagraph {
 /// Errors produced by an OCR engine or by parsing its TSV output.
 #[derive(Debug, Error)]
 pub enum OcrError {
-    #[error("Tesseract is not installed or could not be started ({program}): {source}")]
+    #[error("OCR executable is not installed or could not be started ({program}): {source}")]
     ToolNotFound { program: String, source: io::Error },
-    #[error("Tesseract timed out after {timeout_secs} seconds")]
+    #[error("OCR process timed out after {timeout_secs} seconds")]
     TimedOut { timeout_secs: u64 },
-    #[error("Tesseract process failed (exit code {code:?}): {stderr}")]
+    #[error("OCR process failed (exit code {code:?}): {stderr}")]
     ProcessFailed { code: Option<i32>, stderr: String },
     #[error("Tesseract language data is missing for {languages}: {stderr}")]
     LanguageDataMissing { languages: String, stderr: String },
@@ -76,6 +76,10 @@ pub enum OcrError {
     InvalidUtf8,
     #[error("OCR was cancelled")]
     Cancelled,
+    #[error("OCR engine configuration: {0}")]
+    EngineConfiguration(String),
+    #[error("invalid OCR engine output: {0}")]
+    InvalidEngineOutput(String),
 }
 
 /// Pluggable OCR engine. Implementations return already-grouped paragraphs.
@@ -491,65 +495,8 @@ impl TesseractCli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = command.spawn().map_err(|source| {
-            if source.kind() == io::ErrorKind::NotFound {
-                OcrError::ToolNotFound {
-                    program: self.program.to_string_lossy().into_owned(),
-                    source,
-                }
-            } else {
-                OcrError::Io(source)
-            }
-        })?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| OcrError::Io(io::Error::other("Tesseract stdout was not piped")))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| OcrError::Io(io::Error::other("Tesseract stderr was not piped")))?;
-        let stdout_reader = read_pipe(stdout);
-        let stderr_reader = read_pipe(stderr);
-        let started = Instant::now();
-
-        let status: ExitStatus = loop {
-            if self
-                .cancel
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = join_pipe(stdout_reader);
-                let _ = join_pipe(stderr_reader);
-                return Err(OcrError::Cancelled);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() >= self.timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = join_pipe(stdout_reader);
-                    let _ = join_pipe(stderr_reader);
-                    return Err(OcrError::TimedOut {
-                        timeout_secs: self.timeout.as_secs(),
-                    });
-                }
-                Ok(None) => thread::sleep(COMMAND_POLL_INTERVAL),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = join_pipe(stdout_reader);
-                    let _ = join_pipe(stderr_reader);
-                    return Err(OcrError::Io(error));
-                }
-            }
-        };
-
-        let output = join_pipe(stdout_reader)?;
-        let error_output = join_pipe(stderr_reader)?;
-        let stderr = String::from_utf8_lossy(&error_output).trim().to_string();
+        let (status, output, stderr) =
+            run_ocr_process(command, &self.program, self.timeout, self.cancel.as_ref())?;
         if !status.success() {
             if looks_like_missing_language_data(&stderr) {
                 return Err(OcrError::LanguageDataMissing {
@@ -564,6 +511,73 @@ impl TesseractCli {
         }
         String::from_utf8(output).map_err(|_| OcrError::InvalidUtf8)
     }
+}
+
+fn run_ocr_process(
+    mut command: Command,
+    program: &OsStr,
+    timeout: Duration,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<(ExitStatus, Vec<u8>, String), OcrError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(OcrError::Cancelled);
+    }
+    let mut child = command.spawn().map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            OcrError::ToolNotFound {
+                program: program.to_string_lossy().into_owned(),
+                source,
+            }
+        } else {
+            OcrError::Io(source)
+        }
+    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| OcrError::Io(io::Error::other("OCR stdout was not piped")))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| OcrError::Io(io::Error::other("OCR stderr was not piped")))?;
+    let stdout_reader = read_pipe(stdout);
+    let stderr_reader = read_pipe(stderr);
+    let started = Instant::now();
+
+    let status: ExitStatus = loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = join_pipe(stdout_reader);
+            let _ = join_pipe(stderr_reader);
+            return Err(OcrError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = join_pipe(stdout_reader);
+                let _ = join_pipe(stderr_reader);
+                return Err(OcrError::TimedOut {
+                    timeout_secs: timeout.as_secs(),
+                });
+            }
+            Ok(None) => thread::sleep(COMMAND_POLL_INTERVAL),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = join_pipe(stdout_reader);
+                let _ = join_pipe(stderr_reader);
+                return Err(OcrError::Io(error));
+            }
+        }
+    };
+
+    let output = join_pipe(stdout_reader)?;
+    let error_output = join_pipe(stderr_reader)?;
+    let stderr = String::from_utf8_lossy(&error_output).trim().to_string();
+    Ok((status, output, stderr))
 }
 
 impl OcrEngine for TesseractCli {
@@ -593,6 +607,182 @@ impl OcrEngine for TesseractCli {
         Ok(group_ocr_words(&parse_tesseract_tsv(
             &output, width, height,
         )?))
+    }
+}
+
+// PaddleOCR 3.x can expose line-level recognition scores and rectangular boxes.
+// Local model directories are mandatory; optional preprocessing models are disabled.
+const PADDLE_SCRIPT: &str = r#"
+import contextlib, json, os, sys
+os.environ['PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK'] = 'True'
+os.environ['HF_HUB_OFFLINE'] = '1'
+os.environ['TRANSFORMERS_OFFLINE'] = '1'
+with contextlib.redirect_stdout(sys.stderr):
+    from paddleocr import PaddleOCR
+    detector, recognizer, det_name, rec_name, path = sys.argv[1:]
+    ocr = PaddleOCR(text_detection_model_dir=detector, text_recognition_model_dir=recognizer,
+                    text_detection_model_name=det_name, text_recognition_model_name=rec_name,
+                    use_doc_orientation_classify=False, use_doc_unwarping=False,
+                    use_textline_orientation=False, device='cpu')
+    lines = []
+    for result in ocr.predict(input=path):
+        data = result.json
+        if isinstance(data, str):
+            data = json.loads(data)
+        data = data.get('res', data)
+        for text, score, box in zip(data['rec_texts'], data['rec_scores'], data['rec_boxes'], strict=True):
+            lines.append({'text': str(text), 'confidence': float(score), 'bbox': [float(v) for v in box]})
+print(json.dumps(lines, ensure_ascii=True))
+"#;
+
+#[derive(Debug, Clone)]
+pub struct PaddleOcr {
+    python: OsString,
+    detector: std::path::PathBuf,
+    recognizer: std::path::PathBuf,
+    detector_name: OsString,
+    recognizer_name: OsString,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl PaddleOcr {
+    pub fn from_environment(cancel: Option<Arc<AtomicBool>>) -> Result<Self, OcrError> {
+        let required = |key| {
+            std::env::var_os(key)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    OcrError::EngineConfiguration(format!("set {key} for local PaddleOCR models"))
+                })
+        };
+        let directory = |key| -> Result<std::path::PathBuf, OcrError> {
+            let path = std::fs::canonicalize(required(key)?)
+                .map_err(|error| OcrError::EngineConfiguration(format!("{key}: {error}")))?;
+            if !path.is_dir() {
+                return Err(OcrError::EngineConfiguration(format!(
+                    "{key} must be a local model directory"
+                )));
+            }
+            Ok(path)
+        };
+        Ok(Self {
+            python: std::env::var_os("DOCFORGE_PADDLE_PYTHON").unwrap_or_else(|| {
+                OsString::from(if cfg!(windows) { "python" } else { "python3" })
+            }),
+            detector: directory("DOCFORGE_PADDLE_DETECT_DIR")?,
+            recognizer: directory("DOCFORGE_PADDLE_RECOGNIZE_DIR")?,
+            detector_name: required("DOCFORGE_PADDLE_DETECT_MODEL")?,
+            recognizer_name: required("DOCFORGE_PADDLE_RECOGNIZE_MODEL")?,
+            cancel,
+        })
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PaddleLine {
+    text: String,
+    confidence: f32,
+    bbox: [f32; 4],
+}
+
+fn parse_paddle_lines(
+    output: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<OcrParagraph>, OcrError> {
+    if width == 0 || height == 0 {
+        return Err(OcrError::InvalidDimensions);
+    }
+    let lines: Vec<PaddleLine> = serde_json::from_slice(output)
+        .map_err(|error| OcrError::InvalidEngineOutput(error.to_string()))?;
+    let mut words = Vec::new();
+    for (index, line) in lines.into_iter().enumerate() {
+        if line.text.trim().is_empty() {
+            continue;
+        }
+        if !(0.0..=1.0).contains(&line.confidence)
+            || !line.bbox.iter().all(|coordinate| coordinate.is_finite())
+        {
+            return Err(OcrError::InvalidEngineOutput(
+                "invalid PaddleOCR box or score".into(),
+            ));
+        }
+        let [x0, y0, x1, y1] = line.bbox;
+        let bbox = BBox::new(
+            (x0 / width as f32).clamp(0.0, 1.0),
+            (y0 / height as f32).clamp(0.0, 1.0),
+            (x1 / width as f32).clamp(0.0, 1.0),
+            (y1 / height as f32).clamp(0.0, 1.0),
+        );
+        if bbox.area() <= 0.0 {
+            continue;
+        }
+        words.push(OcrWord {
+            text: line.text,
+            confidence: line.confidence * 100.0,
+            bbox,
+            page_num: 1,
+            block_num: index as u32 + 1,
+            paragraph_num: 1,
+            line_num: 1,
+            word_num: 1,
+        });
+    }
+    Ok(group_ocr_words(&words))
+}
+
+impl OcrEngine for PaddleOcr {
+    fn recognize(
+        &self,
+        image_path: &Path,
+        width: u32,
+        height: u32,
+        _language: &str,
+    ) -> Result<Vec<OcrParagraph>, OcrError> {
+        let mut command = Command::new(&self.python);
+        command
+            .args(["-c", PADDLE_SCRIPT])
+            .arg(&self.detector)
+            .arg(&self.recognizer)
+            .arg(&self.detector_name)
+            .arg(&self.recognizer_name)
+            .arg(image_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let (status, output, stderr) = run_ocr_process(
+            command,
+            &self.python,
+            Duration::from_secs(300),
+            self.cancel.as_ref(),
+        )?;
+        if !status.success() {
+            return Err(OcrError::ProcessFailed {
+                code: status.code(),
+                stderr,
+            });
+        }
+        parse_paddle_lines(&output, width, height)
+    }
+}
+
+pub fn selected_ocr_engine() -> String {
+    std::env::var("DOCFORGE_OCR_ENGINE")
+        .unwrap_or_else(|_| "tesseract".to_string())
+        .to_ascii_lowercase()
+}
+
+pub fn configured_ocr_engine(
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<Box<dyn OcrEngine>, OcrError> {
+    match selected_ocr_engine().as_str() {
+        "tesseract" => Ok(Box::new(match cancel {
+            Some(flag) => TesseractCli::new().with_cancel(flag),
+            None => TesseractCli::new(),
+        })),
+        "paddleocr" => Ok(Box::new(PaddleOcr::from_environment(cancel)?)),
+        name => Err(OcrError::EngineConfiguration(format!(
+            "unsupported OCR engine {name}; use tesseract or paddleocr"
+        ))),
     }
 }
 
@@ -672,6 +862,22 @@ mod tests {
         assert_eq!(paragraphs[0].lines[0].words.len(), 2);
         assert_eq!(paragraphs[0].bbox, BBox::new(0.1, 0.2, 0.7, 0.5));
         assert_eq!(paragraphs[1].text, "Block");
+    }
+
+    #[test]
+    fn paddle_line_results_preserve_exact_text_confidence_and_boxes() {
+        let output = br#"[{"text":"Local OCR line","confidence":0.72,"bbox":[10,20,90,40]}]"#;
+        let paragraphs = parse_paddle_lines(output, 100, 100).unwrap();
+        let word = &paragraphs[0].lines[0].words[0];
+        assert_eq!(word.text, "Local OCR line");
+        assert!((word.confidence - 72.0).abs() < 0.001);
+        assert_eq!(word.bbox, BBox::new(0.1, 0.2, 0.9, 0.4));
+        assert!(parse_paddle_lines(
+            br#"[{"text":"bad","confidence":2,"bbox":[0,0,1,1]}]"#,
+            100,
+            100
+        )
+        .is_err());
     }
 
     #[test]

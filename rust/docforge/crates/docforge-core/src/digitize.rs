@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::borderless::infer_tables;
 use crate::deskew::deskew;
 use crate::ingest::{page_texts, render_page, IngestError};
-use crate::model::{Block, DocumentSpec, ImageRef, Meta, PageSpec};
+use crate::model::{BBox, Block, DocumentSpec, ImageRef, Meta, PageSpec};
 use crate::ocr::{map_tesseract_languages, OcrEngine, OcrError};
 use crate::scan_layout::{build_blocks, ScanLayout};
 
@@ -271,6 +271,89 @@ fn recognize_layout(
     let mut tables = layout.tables;
     tables.extend(borderless);
     Ok(build_blocks(page.index, paragraphs, tables, &sparse))
+}
+
+/// Re-run OCR on an existing, correctly oriented source raster. The returned
+/// rectangles and word evidence are expressed in the full page's coordinates.
+pub fn recognize_region(
+    image: DynamicImage,
+    region: BBox,
+    page_index: usize,
+    language: &str,
+    engine: &dyn OcrEngine,
+    scratch: &Path,
+    enhance: bool,
+) -> Result<Vec<Block>, DigitizeError> {
+    if ![region.x0, region.x1, region.y0, region.y1]
+        .into_iter()
+        .all(|coordinate| (0.0..=1.0).contains(&coordinate))
+        || region.width() <= 0.0
+        || region.height() <= 0.0
+        || image.width() == 0
+        || image.height() == 0
+    {
+        return Err(DigitizeError::InvalidInput(
+            "OCR region must be a non-empty rectangle inside the page".into(),
+        ));
+    }
+    let width = image.width();
+    let height = image.height();
+    let left = (region.x0 * width as f32).floor() as u32;
+    let top = (region.y0 * height as f32).floor() as u32;
+    let right = (region.x1 * width as f32).ceil().min(width as f32) as u32;
+    let bottom = (region.y1 * height as f32).ceil().min(height as f32) as u32;
+    if left >= right || top >= bottom {
+        return Err(DigitizeError::InvalidInput(
+            "OCR region has no pixels".into(),
+        ));
+    }
+    let mut crop = image.crop_imm(left, top, right - left, bottom - top);
+    if enhance {
+        crop = crop
+            .grayscale()
+            .blur(0.35)
+            .adjust_contrast(35.0)
+            .unsharpen(1.0, 3);
+    }
+    save_png_exclusive(&crop, scratch)?;
+    let rendered = RenderedPage {
+        index: page_index,
+        image_width: crop.width(),
+        image_height: crop.height(),
+        raster_path: scratch.to_path_buf(),
+        deskew_angle_deg: None,
+    };
+    let mut blocks = recognize_layout(&rendered, language, engine)?;
+    if blocks.iter().all(|block| block.text.trim().is_empty()) {
+        let sparse = engine
+            .recognize_sparse(scratch, crop.width(), crop.height(), language)
+            .map_err(map_ocr_error)?;
+        blocks = build_blocks(page_index, sparse, vec![], &[]);
+    }
+    let x = |v| (left as f32 + v * (right - left) as f32) / width as f32;
+    let y = |v| (top as f32 + v * (bottom - top) as f32) / height as f32;
+    let transform = |bbox: BBox| BBox::new(x(bbox.x0), y(bbox.y0), x(bbox.x1), y(bbox.y1));
+    for block in &mut blocks {
+        block.bbox = transform(block.bbox);
+        for word in &mut block.ocr_words {
+            word.bbox = transform(word.bbox);
+        }
+        if let Some(table) = &mut block.table {
+            for edge in &mut table.columns {
+                *edge = x(*edge);
+            }
+            for edge in &mut table.rows {
+                *edge = y(*edge);
+            }
+            for cell in &mut table.cells {
+                cell.content_bbox = cell.content_bbox.map(transform);
+                for word in &mut cell.ocr_words {
+                    word.bbox = transform(word.bbox);
+                }
+            }
+        }
+    }
+    Ok(blocks)
 }
 
 fn recognize_rendered_pages<F, C>(
@@ -632,6 +715,29 @@ mod tests {
                 }],
             }])
         }
+    }
+
+    #[test]
+    fn region_recognition_maps_back_to_full_page_geometry() {
+        let temp = tempfile::tempdir().unwrap();
+        let image =
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1000, 800, image::Rgb([255; 3])));
+        let engine = FakeOcr::default();
+        let blocks = recognize_region(
+            image,
+            BBox::new(0.25, 0.25, 0.75, 0.75),
+            0,
+            "en",
+            &engine,
+            &temp.path().join("crop.png"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(blocks[0].text, "recognized text");
+        assert!((blocks[0].bbox.x0 - 0.3).abs() < 0.0001);
+        assert!((blocks[0].bbox.y0 - 0.35).abs() < 0.0001);
+        assert!((blocks[0].bbox.x1 - 0.65).abs() < 0.0001);
+        assert_eq!(engine.dimensions.lock().unwrap()[0], (500, 400));
     }
 
     fn write_test_png(path: &Path, width: u32, height: u32, color: [u8; 3]) {

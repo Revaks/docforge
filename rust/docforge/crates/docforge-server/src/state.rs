@@ -120,7 +120,14 @@ impl DataStore {
     pub(crate) fn new(path: impl AsRef<Path>) -> io::Result<Self> {
         fs::create_dir_all(path.as_ref())?;
         let root = fs::canonicalize(path.as_ref())?;
-        for directory in ["uploads", "documents", "jobs", "revisions"] {
+        for directory in [
+            "uploads",
+            "documents",
+            "jobs",
+            "revisions",
+            "figures",
+            "scans",
+        ] {
             fs::create_dir_all(root.join(directory))?;
         }
         Ok(Self { root })
@@ -200,6 +207,22 @@ impl DataStore {
     pub(crate) fn document_file(&self, id: &str) -> io::Result<PathBuf> {
         validate_id(id)?;
         self.path(&["documents", &format!("{id}.json")])
+    }
+
+    pub(crate) fn corrected_page_file(
+        &self,
+        document_id: &str,
+        asset_id: &str,
+    ) -> io::Result<PathBuf> {
+        validate_id(document_id)?;
+        validate_id(asset_id)?;
+        self.path(&["scans", document_id, &format!("{asset_id}.png")])
+    }
+
+    pub(crate) fn figure_file(&self, document_id: &str, figure_id: &str) -> io::Result<PathBuf> {
+        validate_id(document_id)?;
+        validate_id(figure_id)?;
+        self.path(&["figures", document_id, &format!("{figure_id}.png")])
     }
 
     pub(crate) fn job_dir(&self, id: &str) -> io::Result<PathBuf> {

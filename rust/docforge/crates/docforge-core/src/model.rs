@@ -71,6 +71,44 @@ pub struct RecognizedWord {
     pub bbox: BBox,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontFamily {
+    Arial,
+    TimesNewRoman,
+    Calibri,
+    CourierNew,
+    DejaVuSans,
+}
+impl FontFamily {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Arial => "Arial",
+            Self::TimesNewRoman => "Times New Roman",
+            Self::Calibri => "Calibri",
+            Self::CourierNew => "Courier New",
+            Self::DejaVuSans => "DejaVu Sans",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TextStyle {
+    pub font_family: Option<FontFamily>,
+    pub size_pt: Option<f32>,
+    /// Six RGB hexadecimal digits without a leading hash.
+    pub color_rgb: Option<String>,
+}
+impl TextStyle {
+    pub fn is_valid(&self) -> bool {
+        self.size_pt
+            .is_none_or(|size| (4.0..=144.0).contains(&size))
+            && self.color_rgb.as_ref().is_none_or(|color| {
+                color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub id: String,
@@ -82,6 +120,12 @@ pub struct Block {
     pub table: Option<Table>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ocr_words: Vec<RecognizedWord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<TextStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageRef>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub image_rotation_quarters: u8,
 }
 
 /// Grid edges are normalized page coordinates. Each cell covers a rectangular
@@ -174,6 +218,9 @@ impl Block {
             bbox,
             table: None,
             ocr_words: vec![],
+            style: None,
+            image: None,
+            image_rotation_quarters: 0,
         }
     }
 }
@@ -215,12 +262,30 @@ pub struct PageSpec {
     pub height_pt: f32,
     pub blocks: Vec<Block>,
     pub image: Option<ImageRef>,
+    /// Index in the source PDF, even after editing page order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_page_index: Option<usize>,
+    /// Number of clockwise quarter-turns applied by the editor.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation_quarters: u8,
+    /// The editor has explicitly changed page geometry or block placement.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub layout_edited: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub perspective_corrected: bool,
     /// Clockwise rotation applied to align a scanned page, in degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deskew_angle_deg: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Signature>,
 }
+fn is_zero(number: &u8) -> bool {
+    *number == 0
+}
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl PageSpec {
     pub fn new(index: usize, width_pt: f32, height_pt: f32) -> Self {
         Self {
@@ -229,6 +294,10 @@ impl PageSpec {
             height_pt,
             blocks: vec![],
             image: None,
+            source_page_index: None,
+            rotation_quarters: 0,
+            layout_edited: false,
+            perspective_corrected: false,
             deskew_angle_deg: None,
             signature: None,
         }
