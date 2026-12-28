@@ -438,6 +438,7 @@ fn candidate_at(
                 column_span: 1,
                 text: String::new(),
                 content_bbox: None,
+                ocr_words: vec![],
             })
         })
         .collect();

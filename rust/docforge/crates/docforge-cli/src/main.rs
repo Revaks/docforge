@@ -835,10 +835,10 @@ fn run_compare(
     };
 
     if kind_a == CompareInputKind::Pdf && !has_text(&document_a) {
-        eprintln!("Предупреждение: у PDF A нет извлекаемого текстового слоя; текстовая часть diff будет пустой.");
+        eprintln!("Предупреждение: у PDF A нет извлекаемого текстового слоя; оценка сходства текста недоступна до OCR.");
     }
     if kind_b == CompareInputKind::Pdf && !has_text(&document_b) {
-        eprintln!("Предупреждение: у PDF B нет извлекаемого текстового слоя; текстовая часть diff будет пустой.");
+        eprintln!("Предупреждение: у PDF B нет извлекаемого текстового слоя; оценка сходства текста недоступна до OCR.");
     }
 
     let diff = compare_documents(&document_a, &document_b);
@@ -934,9 +934,13 @@ fn print_compare_summary(
     report_path: Option<&Path>,
 ) {
     println!("Сравнение: {} ↔ {}", a.display(), b.display());
+    let similarity = summary.similarity_percent.map_or_else(
+        || "недоступно — отсутствует извлекаемый текст; выполните OCR".to_string(),
+        |score| format!("{score:.1}%"),
+    );
     println!(
-        "Сходство текста: {:.1}% (равных: {}, добавлено: {}, удалено: {}, изменено: {})",
-        summary.similarity_percent, summary.equal, summary.added, summary.removed, summary.changed
+        "Сходство текста: {} (равных: {}, добавлено: {}, удалено: {}, изменено: {})",
+        similarity, summary.equal, summary.added, summary.removed, summary.changed
     );
     if let Some(comparison) = pages {
         let counts = comparison.page_counts;

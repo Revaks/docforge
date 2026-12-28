@@ -107,7 +107,7 @@ fn cli_compare_json_report_and_pages_work_for_synthetic_pdfs() {
     let stdout = String::from_utf8(output.stdout).expect("JSON stdout is UTF-8");
     let result = ComparisonReport::from_json(&stdout).expect("stdout contains only valid JSON");
     assert_eq!(result.diff.summary.changed, 1);
-    assert_eq!(result.diff.summary.similarity_percent, 75.0);
+    assert_eq!(result.diff.summary.similarity_percent, Some(75.0));
     assert_eq!(result.page_counts.unwrap().a, 1);
     assert_eq!(result.page_counts.unwrap().b, 2);
     let page = &result.pages.as_ref().unwrap()[0];
@@ -239,6 +239,10 @@ fn cli_compare_accepts_images_only_with_pages() {
     let report = ComparisonReport::from_json(&String::from_utf8(page_output.stdout).unwrap())
         .expect("valid JSON only on stdout");
     assert_eq!(report.page_counts.unwrap().a, 1);
+    assert_eq!(report.diff.summary.similarity_percent, None);
+    assert!(report
+        .to_html()
+        .contains("недоступно — отсутствует извлекаемый текст"));
     assert_eq!(report.pages.unwrap()[0].similarity, 100.0);
 
     let broken = temporary.path().join("broken.png");
