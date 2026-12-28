@@ -5,7 +5,7 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 сравнением документов и веб-редактором. Всё работает локально: сервер слушает только
 `127.0.0.1`, документы не отправляются в облако.
 
-Версия в разработке — **0.2.0**. Последний опубликованный релиз — [**0.1.5**](https://github.com/Revaks/docforge/releases/tag/v0.1.5) (2026-12-29). [История изменений](CHANGELOG.md).
+Текущая версия — [**0.2.0**](https://github.com/Revaks/docforge/releases/tag/v0.2.0) (2026-12-29). [История изменений](CHANGELOG.md).
 
 ## Возможности
 
@@ -66,13 +66,13 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 
 ## Установка
 
-Готовые сборки доступны на [странице релиза v0.1.5](https://github.com/Revaks/docforge/releases/tag/v0.1.5).
+Готовые сборки доступны на [странице релиза v0.2.0](https://github.com/Revaks/docforge/releases/tag/v0.2.0).
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64, установщик | [DocForge-0.1.5-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.1.5/DocForge-0.1.5-x64.msi) |
-| Windows x64, портативная версия | [docforge-0.1.5-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.1.5/docforge-0.1.5-x86_64-pc-windows-msvc.zip) |
-| Linux x86_64 | [docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.1.5/docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows x64, установщик | [DocForge-0.2.0-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.2.0/DocForge-0.2.0-x64.msi) |
+| Windows x64, портативная версия | [docforge-0.2.0-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.2.0/docforge-0.2.0-x86_64-pc-windows-msvc.zip) |
+| Linux x86_64 | [docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.2.0/docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
 
 ### Windows (x64)
 
@@ -86,7 +86,7 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 ### Linux (x86_64)
 
 ```sh
-tar -xzf docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 docforge "$HOME/.local/bin/docforge"
 docforge --version
 docforge ui
