@@ -5,7 +5,7 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 сравнением документов и веб-редактором. Всё работает локально: сервер слушает только
 `127.0.0.1`, документы не отправляются в облако.
 
-Текущая версия — [**0.1.5**](https://github.com/Revaks/docforge/releases/tag/v0.1.5) (2026-12-29). [История изменений](CHANGELOG.md).
+Текущая версия — [**0.2.0**](https://github.com/Revaks/docforge/releases/tag/v0.2.0) (2026-12-29). [История изменений](CHANGELOG.md).
 
 ## Возможности
 
@@ -24,6 +24,14 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
   прогрессом/SSE, редактирование текста и ячеек таблиц, просмотр исходной
   страницы, автосохранение, история ревизий и рукописная подпись мышью.
 - **CLI**: `inspect`, `convert`, `digitize`, `compare`, `epub-check`, `ui`, `edit`.
+
+## Что нового в 0.2.0
+
+- Редактор макета: создание, удаление, перемещение и изменение размеров блоков; таблицы с изменяемым количеством строк и столбцов, объединение и разделение ячеек.
+- Отмена и повтор правок на уровне ревизий, поиск и замена по документу, выбор шрифта, размера и цвета.
+- Вставка изображений и печатей с экспортом в DOCX, EPUB и PDF со сканом; перестановка, поворот и удаление страниц.
+- Повторный OCR страницы или выделенного блока, выборочное распознавание страниц без текста, усиление контраста и коррекция перспективы по четырём углам.
+- Опциональный адаптер PaddleOCR 3.x для локальных моделей (экспериментальный; реальная приёмка с установленным PaddleOCR остаётся необходимой).
 
 ## Что нового в 0.1.5
 
@@ -58,13 +66,13 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 
 ## Установка
 
-Готовые сборки доступны на [странице релиза v0.1.5](https://github.com/Revaks/docforge/releases/tag/v0.1.5).
+Готовые сборки доступны на [странице релиза v0.2.0](https://github.com/Revaks/docforge/releases/tag/v0.2.0).
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64, установщик | [DocForge-0.1.5-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.1.5/DocForge-0.1.5-x64.msi) |
-| Windows x64, портативная версия | [docforge-0.1.5-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.1.5/docforge-0.1.5-x86_64-pc-windows-msvc.zip) |
-| Linux x86_64 | [docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.1.5/docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows x64, установщик | [DocForge-0.2.0-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.2.0/DocForge-0.2.0-x64.msi) |
+| Windows x64, портативная версия | [docforge-0.2.0-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.2.0/docforge-0.2.0-x86_64-pc-windows-msvc.zip) |
+| Linux x86_64 | [docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.2.0/docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
 
 ### Windows (x64)
 
@@ -78,7 +86,7 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 ### Linux (x86_64)
 
 ```sh
-tar -xzf docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 docforge "$HOME/.local/bin/docforge"
 docforge --version
 docforge ui
@@ -184,7 +192,7 @@ DocForge не устанавливает внешние инструменты �
 cd rust/docforge
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked     # 103 теста
+cargo test --workspace --locked
 cargo run --locked -p docforge-cli -- --help
 ```
 

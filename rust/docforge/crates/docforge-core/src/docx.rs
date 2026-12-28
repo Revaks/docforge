@@ -47,6 +47,8 @@ pub enum DocxError {
     /// A ZIP package contains more entries than ZIP32 supports.
     #[error("DOCX package contains too many ZIP entries")]
     TooManyEntries,
+    #[error("could not read figure image: {0}")]
+    Figure(String),
 }
 
 #[derive(Debug)]
@@ -408,10 +410,12 @@ pub fn write_docx(document: &DocumentSpec) -> Result<Vec<u8>, DocxError> {
     );
     let mut media = Vec::new();
     let mut relationships = String::new();
-    let paginated = document
-        .pages
-        .iter()
-        .any(|page| page.image.is_some() || page.signature.is_some());
+    let paginated = document.pages.iter().any(|page| {
+        page.image.is_some()
+            || page.layout_edited
+            || page.signature.is_some()
+            || page.blocks.iter().any(|block| block.image.is_some())
+    });
     for (index, page) in document.pages.iter().enumerate() {
         if paginated && index > 0 {
             let previous = &document.pages[index - 1];
@@ -426,7 +430,14 @@ pub fn write_docx(document: &DocumentSpec) -> Result<Vec<u8>, DocxError> {
         }
         if let Some((bbox, png)) = crate::signature::png(page) {
             let id = index + 1;
-            write_signature(&mut document_xml, page, bbox, id);
+            write_picture(
+                &mut document_xml,
+                page,
+                bbox,
+                id,
+                "Signature",
+                &format!("rIdInk{id}"),
+            );
             write!(relationships, "<Relationship Id=\"rIdInk{id}\" Type=\"{OFFICE_REL}/image\" Target=\"media/ink{id}.png\"/>").unwrap();
             media.push(ZipEntry {
                 name: format!("word/media/ink{id}.png"),
@@ -434,7 +445,26 @@ pub fn write_docx(document: &DocumentSpec) -> Result<Vec<u8>, DocxError> {
             });
         }
         for block in &page.blocks {
-            if let Some(table) = &block.table {
+            if block.image.is_some() {
+                let id = document.pages.len() + media.len() + 1;
+                let relationship = format!("rIdFigure{id}");
+                let filename = format!("figure{id}.png");
+                let png = crate::editor::figure_png(block)
+                    .map_err(|error| DocxError::Figure(error.to_string()))?;
+                write_picture(
+                    &mut document_xml,
+                    page,
+                    block.bbox,
+                    id,
+                    "Figure",
+                    &relationship,
+                );
+                write!(relationships, "<Relationship Id=\"{relationship}\" Type=\"{OFFICE_REL}/image\" Target=\"media/{filename}\"/>").unwrap();
+                media.push(ZipEntry {
+                    name: format!("word/media/{filename}"),
+                    content: png,
+                });
+            } else if let Some(table) = &block.table {
                 write_grid(&mut document_xml, table, page);
             } else if block.kind == BlockKind::Table {
                 write_table(&mut document_xml, &block.text);
@@ -442,7 +472,7 @@ pub fn write_docx(document: &DocumentSpec) -> Result<Vec<u8>, DocxError> {
                 write_paragraph(
                     &mut document_xml,
                     block,
-                    page.image.is_some().then_some(page),
+                    (page.image.is_some() || page.layout_edited).then_some(page),
                 );
             }
         }
@@ -545,6 +575,8 @@ fn write_paragraph(output: &mut String, block: &Block, positioned: Option<&PageS
             .min(fit)
             .clamp(7.0, 36.0)
     });
+    let text_style = block.style.as_ref().filter(|style| style.is_valid());
+    let font_size = text_style.and_then(|style| style.size_pt).or(font_size);
     let spans_match = block
         .spans
         .iter()
@@ -553,16 +585,23 @@ fn write_paragraph(output: &mut String, block: &Block, positioned: Option<&PageS
         == block.text;
     if spans_match && !block.spans.is_empty() {
         for span in &block.spans {
-            write_run_sized(output, &span.text, span.bold, span.italic, font_size);
+            write_run_sized(
+                output,
+                &span.text,
+                span.bold,
+                span.italic,
+                font_size,
+                text_style,
+            );
         }
     } else {
-        write_run_sized(output, &block.text, false, false, font_size);
+        write_run_sized(output, &block.text, false, false, font_size, text_style);
     }
     output.push_str("</w:p>\n");
 }
 
 fn write_run(output: &mut String, text: &str, bold: bool, italic: bool) {
-    write_run_sized(output, text, bold, italic, None);
+    write_run_sized(output, text, bold, italic, None, None);
 }
 
 fn write_run_sized(
@@ -571,15 +610,27 @@ fn write_run_sized(
     bold: bool,
     italic: bool,
     font_size: Option<f32>,
+    text_style: Option<&crate::model::TextStyle>,
 ) {
     output.push_str("<w:r>");
-    if bold || italic || font_size.is_some() {
+    if bold || italic || font_size.is_some() || text_style.is_some() {
         output.push_str("<w:rPr>");
+        if let Some(family) = text_style.and_then(|style| style.font_family) {
+            let font = family.name();
+            write!(
+                output,
+                r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/>"#
+            )
+            .unwrap();
+        }
         if bold {
             output.push_str("<w:b/>");
         }
         if italic {
             output.push_str("<w:i/>");
+        }
+        if let Some(color) = text_style.and_then(|style| style.color_rgb.as_ref()) {
+            write!(output, r#"<w:color w:val="{color}"/>"#).unwrap();
         }
         if let Some(size) = font_size {
             write!(output, r#"<w:sz w:val="{}"/>"#, (size * 2.0).round() as u32).unwrap();
@@ -619,7 +670,7 @@ fn write_text_node(output: &mut String, text: &str) {
 
 fn write_grid(output: &mut String, table: &crate::model::Table, page: &PageSpec) {
     let width_pt = page.width_pt;
-    let positioned = page.image.is_some();
+    let positioned = page.image.is_some() || page.layout_edited;
     let available = (width_pt - 144.0).max(36.0);
     let table_width = table.columns.last().unwrap() - table.columns[0];
     let scale = if positioned {
@@ -709,7 +760,7 @@ fn write_grid(output: &mut String, table: &crate::model::Table, page: &PageSpec)
                 output.push_str(r#"<w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>"#);
             }
             if row == cell.row {
-                write_run_sized(output, &cell.text, false, false, font_size);
+                write_run_sized(output, &cell.text, false, false, font_size, None);
             }
             output.push_str("</w:p></w:tc>");
         }
@@ -718,13 +769,20 @@ fn write_grid(output: &mut String, table: &crate::model::Table, page: &PageSpec)
     output.push_str("</w:tbl>\n");
 }
 
-fn write_signature(output: &mut String, page: &PageSpec, bbox: BBox, id: usize) {
+fn write_picture(
+    output: &mut String,
+    page: &PageSpec,
+    bbox: BBox,
+    id: usize,
+    label: &str,
+    relationship: &str,
+) {
     let emu = |pt: f32| (pt * 12700.0).round() as u64;
     let x = emu(bbox.x0 * page.width_pt);
     let y = emu(bbox.y0 * page.height_pt);
     let cx = emu(bbox.width() * page.width_pt);
     let cy = emu(bbox.height() * page.height_pt);
-    write!(output, r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="1" w:lineRule="exact"/></w:pPr><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{y}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="{id}" name="Signature {id}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Signature {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdInk{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#).unwrap();
+    write!(output, r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="1" w:lineRule="exact"/></w:pPr><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{y}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="{id}" name="{label} {id}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="{label} {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{relationship}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#).unwrap();
 }
 
 fn write_table(output: &mut String, text: &str) {

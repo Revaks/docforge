@@ -943,6 +943,21 @@ mod tests {
             serde_json::from_value(digitized_document["document"]["spec"].clone()).unwrap();
         let epub = docforge_core::write_epub(&spec).unwrap();
         assert!(String::from_utf8_lossy(&epub).contains("<table class=\"borderless\">"));
+
+        let corrected = send(&app, Request::builder().method("POST").uri(format!("/api/documents/{digitized_document_id}/ocr")).header(AUTH_HEADER, token.as_str()).header(header::CONTENT_TYPE, "application/json").body(Body::from(json!({
+            "baseUpdatedAt": digitized_document["document"]["updatedAt"], "page": 0, "language": "eng", "corners": [{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}]
+        }).to_string())).unwrap()).await;
+        assert_eq!(corrected.status(), StatusCode::OK);
+        let corrected = json_body(corrected).await;
+        let corrected_page = &corrected["document"]["spec"]["pages"][0];
+        assert_eq!(corrected_page["perspective_corrected"], true);
+        assert_ne!(corrected_page["image"]["path"], page["image"]["path"]);
+        assert!(corrected_page["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|block| !block["text"].as_str().unwrap_or_default().is_empty()));
+        assert_eq!(std::fs::read(original_path).unwrap(), scan);
     }
 
     #[tokio::test]

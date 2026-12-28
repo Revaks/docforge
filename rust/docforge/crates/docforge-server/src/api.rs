@@ -37,9 +37,17 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/uploads/{id}", delete(delete_upload))
         .route("/documents", get(list_documents))
         .route("/documents/{id}", get(get_document).patch(patch_document))
+        .route("/documents/{id}/structure", post(edit_structure))
+        .route("/documents/{id}/figures", post(add_figure))
+        .route("/documents/{id}/ocr", post(recognize_document_regions))
+        .route("/documents/{id}/figures/{block_id}", get(figure_image))
         .route("/documents/{id}/pages/{page}/image", get(document_image))
         .route("/documents/{id}/revisions", get(list_revisions))
         .route("/documents/{id}/revisions/{revision_id}", get(get_revision))
+        .route(
+            "/documents/{id}/revisions/{revision_id}/restore",
+            post(restore_revision),
+        )
         .route("/documents/{id}/export", post(export_document))
         .route("/jobs", get(list_jobs).post(create_job))
         .route("/jobs/{id}", get(get_job))
@@ -220,6 +228,7 @@ struct ToolAvailability {
 struct SystemResponse {
     application: &'static str,
     version: &'static str,
+    ocr_engine: String,
     tools: ToolAvailability,
 }
 
@@ -228,6 +237,7 @@ async fn system() -> Json<SystemResponse> {
     Json(SystemResponse {
         application: "DocForge",
         version: crate::VERSION,
+        ocr_engine: docforge_core::ocr::selected_ocr_engine(),
         tools: ToolAvailability {
             tesseract: executable_available("tesseract"),
             soffice: executable_available("soffice"),
@@ -393,6 +403,7 @@ async fn delete_upload(
     RoutePath(id): RoutePath<String>,
 ) -> ApiResult<StatusCode> {
     validate_id(&id).map_err(|_| ApiError::not_found("upload not found"))?;
+    let _edit_guard = state.inner.document_edits.lock().await;
     let upload = state
         .upload(&id)
         .await
@@ -444,7 +455,7 @@ async fn delete_upload(
                     page.image = None;
                 }
             }
-            document.updated_at = now_ms();
+            document.updated_at = now_ms().max(document.updated_at.saturating_add(1));
             state
                 .save_document(document)
                 .await
@@ -859,6 +870,8 @@ async fn document_image(
         })
         .ok_or_else(|| ApiError::not_found("no source image"))?;
     let is_pdf = page.image.is_none();
+    let source_index = page.source_page_index.unwrap_or(index);
+    let rotation = page.rotation_quarters;
     let path =
         std::fs::canonicalize(path).map_err(|_| ApiError::not_found("source image not found"))?;
     if !path.starts_with(state.data_dir()) {
@@ -866,12 +879,12 @@ async fn document_image(
     }
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let image = if is_pdf {
-            docforge_core::render_page(&path, index, 1400).map_err(|e| e.to_string())?
+            docforge_core::render_page(&path, source_index, 1400).map_err(|e| e.to_string())?
         } else {
             load_raster_page(&path).map_err(|e| e.to_string())?
         };
         let mut bytes = std::io::Cursor::new(Vec::new());
-        image
+        docforge_core::editor::rotate_source_image(image, rotation)
             .resize(1600, 2200, image::imageops::FilterType::Triangle)
             .write_to(&mut bytes, image::ImageFormat::Png)
             .map_err(|e| e.to_string())?;
@@ -903,6 +916,7 @@ struct SignatureEdit {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PatchDocumentRequest {
+    base_updated_at: Option<u64>,
     #[serde(default)]
     edits: Vec<BlockEdit>,
     #[serde(default)]
@@ -933,6 +947,7 @@ async fn patch_document(
         .document(&id)
         .await
         .ok_or_else(|| ApiError::not_found("document not found"))?;
+    check_document_version(&old, body.base_updated_at)?;
     let mut updated = old.clone();
     let mut applied = 0_usize;
     let mut seen = std::collections::HashSet::new();
@@ -1055,17 +1070,43 @@ async fn patch_document(
         }));
     }
 
+    commit_document_edit(
+        &state,
+        old,
+        updated,
+        applied,
+        body.note.unwrap_or_else(|| "editor update".to_string()),
+    )
+    .await
+}
+
+fn check_document_version(document: &DocumentRecord, expected: Option<u64>) -> ApiResult<()> {
+    if expected.is_some_and(|version| version != document.updated_at) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "document changed; reload it before editing",
+        ));
+    }
+    Ok(())
+}
+
+async fn commit_document_edit(
+    state: &AppState,
+    old: DocumentRecord,
+    mut updated: DocumentRecord,
+    applied: usize,
+    note: String,
+) -> ApiResult<Json<PatchDocumentResponse>> {
     let revision_id = random_id().map_err(ApiError::internal)?;
+    updated.updated_at = now_ms().max(old.updated_at.saturating_add(1));
+    updated.block_count = updated.spec.block_count();
+    updated.page_count = updated.spec.page_count();
+    updated.spec.meta.page_count = updated.page_count;
     let revision = RevisionRecord {
         id: revision_id.clone(),
-        document_id: id.clone(),
-        created_at: now_ms(),
-        note: body
-            .note
-            .unwrap_or_else(|| "editor update".to_string())
-            .chars()
-            .take(256)
-            .collect(),
+        document_id: old.id.clone(),
+        created_at: updated.updated_at,
+        note: note.chars().take(256).collect(),
         edits_count: applied,
         snapshot: old,
     };
@@ -1073,19 +1114,442 @@ async fn patch_document(
         .save_revision(revision)
         .await
         .map_err(ApiError::internal)?;
-    updated.updated_at = now_ms();
-    updated.block_count = updated.spec.block_count();
-    updated.page_count = updated.spec.page_count();
     state
         .save_document(updated.clone())
         .await
         .map_err(ApiError::internal)?;
-
     Ok(Json(PatchDocumentResponse {
         document: updated,
         applied,
         revision_id: Some(revision_id),
     }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StructureRequest {
+    base_updated_at: u64,
+    #[serde(flatten)]
+    edit: docforge_core::editor::StructureEdit,
+}
+
+async fn edit_structure(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+    Json(body): Json<StructureRequest>,
+) -> ApiResult<Json<PatchDocumentResponse>> {
+    validate_id(&id).map_err(|_| ApiError::not_found("document not found"))?;
+    let _guard = state.inner.document_edits.lock().await;
+    let old = state
+        .document(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found("document not found"))?;
+    check_document_version(&old, Some(body.base_updated_at))?;
+    let mut updated = old.clone();
+    let block_id = random_id().map_err(ApiError::internal)?;
+    docforge_core::editor::apply_structure(&mut updated.spec, body.edit, &format!("b-{block_id}"))
+        .map_err(ApiError::bad_request)?;
+    if updated.spec == old.spec {
+        return Ok(Json(PatchDocumentResponse {
+            document: old,
+            applied: 0,
+            revision_id: None,
+        }));
+    }
+    commit_document_edit(&state, old, updated, 1, "structure edit".into()).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FigureRequest {
+    base_updated_at: u64,
+    page: usize,
+}
+
+async fn add_figure(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+    Query(query): Query<FigureRequest>,
+    request: Request,
+) -> ApiResult<Json<PatchDocumentResponse>> {
+    validate_id(&id).map_err(|_| ApiError::not_found("document not found"))?;
+    let boundary = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(multipart_boundary)
+        .ok_or_else(|| ApiError::bad_request("multipart image required"))?;
+    let body = to_bytes(request.into_body(), 16 * 1024 * 1024)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "image upload exceeds 16 MiB"))?;
+    let part = parse_multipart(&body, &boundary)?;
+    let (png, width, height) =
+        tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u32, u32), String> {
+            let reader = image::ImageReader::new(std::io::Cursor::new(&part.bytes))
+                .with_guessed_format()
+                .map_err(|e| e.to_string())?;
+            let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
+            if u64::from(width) * u64::from(height) > 16_000_000 {
+                return Err("image dimensions exceed 16 megapixels".into());
+            }
+            let raster = image::load_from_memory(&part.bytes).map_err(|e| e.to_string())?;
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            raster
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            Ok((bytes.into_inner(), width, height))
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::bad_request)?;
+    let _guard = state.inner.document_edits.lock().await;
+    let old = state
+        .document(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found("document not found"))?;
+    check_document_version(&old, Some(query.base_updated_at))?;
+    let mut updated = old.clone();
+    let figure_id = random_id().map_err(ApiError::internal)?;
+    let path = state
+        .inner
+        .store
+        .figure_file(&id, &figure_id)
+        .map_err(ApiError::internal)?;
+    docforge_core::editor::insert_figure(
+        &mut updated.spec,
+        query.page,
+        ImageRef::new(path.to_string_lossy(), width, height),
+        &format!("b-{figure_id}"),
+    )
+    .map_err(ApiError::bad_request)?;
+    tokio::fs::create_dir_all(path.parent().expect("figure path has parent"))
+        .await
+        .map_err(ApiError::internal)?;
+    tokio::fs::write(&path, png)
+        .await
+        .map_err(ApiError::internal)?;
+    let result = commit_document_edit(&state, old, updated, 1, "figure added".into()).await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    result
+}
+
+async fn figure_image(
+    State(state): State<AppState>,
+    RoutePath((id, block_id)): RoutePath<(String, String)>,
+) -> ApiResult<Response> {
+    validate_id(&id).map_err(|_| ApiError::not_found("document not found"))?;
+    let document = state
+        .document(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found("document not found"))?;
+    let block = document
+        .spec
+        .pages
+        .into_iter()
+        .flat_map(|page| page.blocks)
+        .find(|block| block.id == block_id && block.image.is_some())
+        .ok_or_else(|| ApiError::not_found("figure not found"))?;
+    let path = std::fs::canonicalize(&block.image.as_ref().expect("figure was selected").path)
+        .map_err(|_| ApiError::not_found("figure not found"))?;
+    if !path.starts_with(state.data_dir()) {
+        return Err(ApiError::not_found("figure not found"));
+    }
+    let bytes = tokio::task::spawn_blocking(move || docforge_core::editor::figure_png(&block))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    Ok(([(CONTENT_TYPE, "image/png")], bytes).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecognizeRequest {
+    base_updated_at: u64,
+    page: Option<usize>,
+    block_id: Option<String>,
+    #[serde(default)]
+    missing_only: bool,
+    #[serde(default)]
+    enhance: bool,
+    language: Option<String>,
+    corners: Option<[docforge_core::InkPoint; 4]>,
+}
+
+fn ocr_source_image(
+    document: &DocumentRecord,
+    page_index: usize,
+    root: &Path,
+) -> Result<image::DynamicImage, String> {
+    let page = document.spec.pages.get(page_index).ok_or("unknown page")?;
+    let source = page
+        .image
+        .as_ref()
+        .map(|image| image.path.as_str())
+        .or_else(|| {
+            if document.kind == "pdf" {
+                document.spec.meta.source_path.as_deref()
+            } else {
+                None
+            }
+        })
+        .ok_or("page has no source image")?;
+    let path = std::fs::canonicalize(source).map_err(|error| error.to_string())?;
+    if !path.starts_with(root) {
+        return Err("source image is outside the data directory".into());
+    }
+    let raster = if page.image.is_some() {
+        load_raster_page(&path).map_err(|error| error.to_string())?
+    } else {
+        let source_width = if page.rotation_quarters % 2 == 0 {
+            page.width_pt
+        } else {
+            page.height_pt
+        };
+        let pixels = (source_width * 200.0 / 72.0).clamp(1.0, 4000.0) as u16;
+        docforge_core::render_page(&path, page.source_page_index.unwrap_or(page_index), pixels)
+            .map_err(|error| error.to_string())?
+    };
+    Ok(docforge_core::editor::rotate_source_image(
+        raster,
+        page.rotation_quarters,
+    ))
+}
+
+async fn recognize_document_regions(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+    Json(body): Json<RecognizeRequest>,
+) -> ApiResult<Json<PatchDocumentResponse>> {
+    validate_id(&id).map_err(|_| ApiError::not_found("document not found"))?;
+    let old = state
+        .document(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found("document not found"))?;
+    check_document_version(&old, Some(body.base_updated_at))?;
+    let language = body
+        .language
+        .clone()
+        .unwrap_or_else(|| old.language.clone());
+    validate_language(&language)?;
+    docforge_core::map_tesseract_languages(&language)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let root = state.data_dir().to_path_buf();
+    let candidate = old.clone();
+    let corrected_path = if body.corners.is_some() {
+        if body.missing_only || body.block_id.is_some() {
+            return Err(ApiError::bad_request(
+                "perspective correction requires a single full page",
+            ));
+        }
+        let asset_id = random_id().map_err(ApiError::internal)?;
+        Some(
+            state
+                .inner
+                .store
+                .corrected_page_file(&id, &asset_id)
+                .map_err(ApiError::internal)?,
+        )
+    } else {
+        None
+    };
+    let worker_path = corrected_path.clone();
+    let (updated, corrected_png) = tokio::task::spawn_blocking(
+        move || -> Result<(DocumentRecord, Option<Vec<u8>>), String> {
+            let mut candidate = candidate;
+            let indices = if body.missing_only {
+                candidate
+                    .spec
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, page)| {
+                        page.blocks.iter().all(|block| block.text.trim().is_empty())
+                    })
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>()
+            } else {
+                vec![body.page.ok_or("page is required")?]
+            };
+            let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let engine = docforge_core::ocr::configured_ocr_engine(None)
+                .map_err(|error| error.to_string())?;
+            let mut corrected_png = None;
+            for index in indices {
+                let page = candidate.spec.pages.get(index).ok_or("unknown page")?;
+                let selected = if body.missing_only {
+                    None
+                } else if let Some(id) = &body.block_id {
+                    Some(
+                        page.blocks
+                            .iter()
+                            .position(|block| &block.id == id && block.image.is_none())
+                            .ok_or("unknown OCR block")?,
+                    )
+                } else {
+                    None
+                };
+                let region =
+                    selected.map_or(docforge_core::BBox::new(0.0, 0.0, 1.0, 1.0), |position| {
+                        let bbox = page.blocks[position].bbox;
+                        docforge_core::BBox::new(
+                            (bbox.x0 - 0.005).max(0.0),
+                            (bbox.y0 - 0.005).max(0.0),
+                            (bbox.x1 + 0.005).min(1.0),
+                            (bbox.y1 + 0.005).min(1.0),
+                        )
+                    });
+                let mut image = ocr_source_image(&candidate, index, &root)?;
+                if let Some(corners) = body.corners {
+                    if page.signature.is_some()
+                        || page.blocks.iter().any(|block| block.image.is_some())
+                    {
+                        return Err(
+                            "correct perspective before adding signatures or figures".into()
+                        );
+                    }
+                    let original_width = image.width();
+                    let original_height = image.height();
+                    image = docforge_core::perspective::rectify_perspective(&image, corners)?;
+                    let mut bytes = std::io::Cursor::new(Vec::new());
+                    image
+                        .write_to(&mut bytes, image::ImageFormat::Png)
+                        .map_err(|error| error.to_string())?;
+                    corrected_png = Some(bytes.into_inner());
+                    let page = &mut candidate.spec.pages[index];
+                    page.width_pt *= image.width() as f32 / original_width as f32;
+                    page.height_pt *= image.height() as f32 / original_height as f32;
+                    page.image = Some(ImageRef::new(
+                        worker_path
+                            .as_ref()
+                            .expect("corrected path allocated")
+                            .to_string_lossy(),
+                        image.width(),
+                        image.height(),
+                    ));
+                    page.rotation_quarters = 0;
+                    page.perspective_corrected = true;
+                    page.deskew_angle_deg = None;
+                }
+                let path = scratch.path().join(format!("page-{index}.png"));
+                let mut recognized = docforge_core::digitize::recognize_region(
+                    image,
+                    region,
+                    index,
+                    &language,
+                    engine.as_ref(),
+                    &path,
+                    body.enhance,
+                )
+                .map_err(|error| error.to_string())?;
+                if recognized.iter().all(|block| block.text.trim().is_empty()) {
+                    if body.missing_only {
+                        continue;
+                    } else if body.corners.is_none()
+                        || candidate.spec.pages[index]
+                            .blocks
+                            .iter()
+                            .any(|block| !block.text.trim().is_empty())
+                    {
+                        return Err("OCR found no text; existing blocks were preserved".into());
+                    }
+                }
+                for block in &mut recognized {
+                    block.id = format!("b-{}", random_id().map_err(|error| error.to_string())?);
+                }
+                let page = &mut candidate.spec.pages[index];
+                page.layout_edited = true;
+                if let Some(position) = selected {
+                    page.blocks.splice(position..=position, recognized);
+                } else {
+                    page.blocks.retain(|block| block.image.is_some());
+                    page.blocks.extend(recognized);
+                }
+            }
+            Ok((candidate, corrected_png))
+        },
+    )
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::bad_request)?;
+    let _guard = state.inner.document_edits.lock().await;
+    let latest = state
+        .document(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found("document not found"))?;
+    check_document_version(&latest, Some(old.updated_at))?;
+    if updated.spec == old.spec {
+        return Ok(Json(PatchDocumentResponse {
+            document: latest,
+            applied: 0,
+            revision_id: None,
+        }));
+    }
+    if let (Some(path), Some(png)) = (&corrected_path, corrected_png) {
+        tokio::fs::create_dir_all(path.parent().expect("corrected asset has parent"))
+            .await
+            .map_err(ApiError::internal)?;
+        tokio::fs::write(path, png)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    let result = commit_document_edit(&state, latest, updated, 1, "OCR review".into()).await;
+    if result.is_err() {
+        if let Some(path) = corrected_path {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+    result
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreRequest {
+    base_updated_at: u64,
+}
+
+async fn restore_revision(
+    State(state): State<AppState>,
+    RoutePath((id, revision_id)): RoutePath<(String, String)>,
+    Json(body): Json<RestoreRequest>,
+) -> ApiResult<Json<PatchDocumentResponse>> {
+    validate_id(&id).map_err(|_| ApiError::not_found("document not found"))?;
+    validate_id(&revision_id).map_err(|_| ApiError::not_found("revision not found"))?;
+    let _guard = state.inner.document_edits.lock().await;
+    let old = state
+        .document(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found("document not found"))?;
+    check_document_version(&old, Some(body.base_updated_at))?;
+    let revision = state
+        .revisions(&id)
+        .await
+        .into_iter()
+        .find(|revision| revision.id == revision_id)
+        .ok_or_else(|| ApiError::not_found("revision not found"))?;
+    let mut updated = old.clone();
+    updated.spec = revision.snapshot.spec;
+    updated.title = updated.spec.title.clone();
+    // Restoring edits must not reattach an upload that the user deleted.
+    updated.spec.meta.source_path = old.spec.meta.source_path.clone();
+    for page in &mut updated.spec.pages {
+        if page
+            .image
+            .as_ref()
+            .is_some_and(|image| !Path::new(&image.path).is_file())
+        {
+            page.image = None;
+        }
+    }
+    if updated.spec == old.spec {
+        return Ok(Json(PatchDocumentResponse {
+            document: old,
+            applied: 0,
+            revision_id: None,
+        }));
+    }
+    commit_document_edit(&state, old, updated, 1, "revision restored".into()).await
 }
 
 #[derive(Debug, Serialize)]

@@ -1,13 +1,13 @@
 # DocForge (Rust workspace)
 
-Standalone Cargo workspace DocForge **0.1.5**. Материалы и
+Standalone Cargo workspace DocForge **0.2.0**. Материалы и
 полный план — в `../../materials/` (`PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`).
 Скрытых сетевых вызовов для обработки пользовательских документов нет.
 
 ## Установка
 
 Готовые сборки публикуются в [GitHub Releases](https://github.com/Revaks/docforge/releases):
-Windows x64 MSI (`DocForge-0.1.5-x64.msi`), portable Windows ZIP и Linux
+Windows x64 MSI (`DocForge-0.2.0-x64.msi`), portable Windows ZIP и Linux
 x86_64 tar.gz. MSI устанавливает `docforge.exe` в `Program Files\DocForge` и
 добавляет каталог в системный `PATH`. На Linux после распаковки архива
 установите бинарник командой `install -Dm755 docforge "$HOME/.local/bin/docforge"`.
@@ -19,6 +19,33 @@ x86_64 tar.gz. MSI устанавливает `docforge.exe` в `Program Files\D
 cargo build --release --locked -p docforge-cli
 ./target/release/docforge --help
 ```
+
+## Экспериментальный локальный PaddleOCR 3.x
+
+Tesseract используется по умолчанию. Дополнительный адаптер принимает уже
+установленную локальную среду Python с PaddleOCR 3.x и каталоги моделей,
+которые явно указывает пользователь. DocForge не устанавливает эти зависимости.
+Отключены дополнительные модели ориентации и выравнивания PaddleOCR. Языки
+определяются выбранной моделью распознавания; оценка уверенности и координаты
+PaddleOCR относятся к распознанным строкам, а Tesseract — к словам.
+
+Пример настройки на Linux перед запуском CLI или веб-сервера:
+
+```sh
+export DOCFORGE_OCR_ENGINE=paddleocr
+export DOCFORGE_PADDLE_PYTHON=/path/to/venv/bin/python
+export DOCFORGE_PADDLE_DETECT_DIR=/path/to/detection-model
+export DOCFORGE_PADDLE_RECOGNIZE_DIR=/path/to/recognition-model
+export DOCFORGE_PADDLE_DETECT_MODEL=PP-OCRv5_mobile_det
+export DOCFORGE_PADDLE_RECOGNIZE_MODEL=PP-OCRv5_mobile_rec
+docforge ui
+```
+
+Имена моделей должны соответствовать локальным файлам и нужным языкам. Для
+возврата к Tesseract установите `DOCFORGE_OCR_ENGINE=tesseract`. Спецификация
+параметров и результатов: [документация PaddleOCR 3.x](https://www.paddleocr.ai/v3.6.0/en/version3.x/pipeline_usage/OCR.html).
+Адаптер покрыт тестом декодирования результатов, а приёмка с реальными весами и
+сравнение точности моделей остаются открытыми.
 
 ## Состав
 
