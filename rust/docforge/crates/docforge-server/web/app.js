@@ -23,6 +23,8 @@
     formatDrafts: new Map(),
     selectedBlock: null,
     sourceView: false,
+    splitView: false,
+    showOcrReview: true,
     inkMode: "off",
     savePromise: null,
     dirty: false,
@@ -500,13 +502,16 @@
     const diff = job.output?.diff;
     if (!diff?.summary) return "";
     const summary = diff.summary;
-    const entries = (diff.entries || []).slice(0, 5);
+    const score = summary.similarity_percent ?? summary.similarityPercent;
+    const missingText = score == null || summary.total_before === 0 || summary.total_after === 0;
+    const entries = missingText ? [] : (diff.entries || []).slice(0, 5);
     const marker = { added: "+", removed: "−", changed: "~", equal: "·" };
     const rows = entries.map((entry) => `<div class="diff-row ${esc(entry.op)}"><span class="diff-marker">${marker[entry.op] || "·"}</span><div class="diff-cell before">${esc(entry.before || "")}</div><div class="diff-cell after">${esc(entry.after || "")}</div></div>`).join("");
     const pages = Array.isArray(job.output.pages) ? job.output.pages.slice(0, 5).map((page) => `<div class="page-sim-row"><span>${esc(t("compare.page", { page: page.page }))}</span><progress max="100" value="${Math.max(0, Math.min(100, Number(page.similarity || 0)))}"></progress><strong>${esc(Number(page.similarity || 0).toFixed(1))}%</strong></div>`).join("") : "";
-    const similarity = esc(Number(summary.similarity_percent ?? summary.similarityPercent ?? 0).toFixed(1));
-    const summaryText = `${esc(t("compare.text_similarity"))} <strong>${similarity}%</strong> · ${esc(summary.added)} ${esc(t("compare.added"))} · ${esc(summary.removed)} ${esc(t("compare.removed"))} · ${esc(summary.changed)} ${esc(t("compare.changed"))}`;
-    const truncated = (diff.entries || []).length > entries.length ? `<span class="help-text">${esc(t("compare.showing", { shown: entries.length, total: diff.entries.length }))}</span>` : "";
+    const similarity = missingText ? esc(t("compare.text_unavailable")) : `${esc(Number(score).toFixed(1))}%`;
+    const counts = missingText ? "" : ` · ${esc(summary.added)} ${esc(t("compare.added"))} · ${esc(summary.removed)} ${esc(t("compare.removed"))} · ${esc(summary.changed)} ${esc(t("compare.changed"))}`;
+    const summaryText = `${esc(t("compare.text_similarity"))} <strong>${similarity}</strong>${counts}`;
+    const truncated = !missingText && (diff.entries || []).length > entries.length ? `<span class="help-text">${esc(t("compare.showing", { shown: entries.length, total: diff.entries.length }))}</span>` : "";
     return `<div class="compare-result"><div class="notice">${summaryText}</div>${rows}${truncated}${pages}</div>`;
   }
 
@@ -724,6 +729,39 @@
     }).join("");
   }
 
+  const OCR_REVIEW_THRESHOLD = 80;
+
+  function uncertainWords(item) {
+    return (item.ocr_words || []).filter((word) => Number.isFinite(word.confidence) && word.confidence >= 0 && word.confidence < OCR_REVIEW_THRESHOLD);
+  }
+
+  function reviewClass(item) {
+    return state.showOcrReview && uncertainWords(item).length ? " ac-ocr-suspect" : "";
+  }
+
+  function reviewTitle(item) {
+    const words = state.showOcrReview ? uncertainWords(item) : [];
+    return words.length ? ` · ${t("editor.ocr_suspect", { count: words.length })}` : "";
+  }
+
+  function pageReviewWords(page) {
+    return (page.blocks || []).flatMap((block) => block.table
+      ? block.table.cells.flatMap((cell, index) => uncertainWords(cell).map((word) => ({ word, blockId: block.id, index })))
+      : uncertainWords(block).map((word) => ({ word, blockId: block.id, index: null })));
+  }
+
+  function renderSource(document, page, index, reviewWords) {
+    const label = t(Number.isFinite(page.deskew_angle_deg) ? "editor.show_aligned_source" : "editor.source_image");
+    const markers = state.showOcrReview ? reviewWords.map(({ word, blockId, index }) => {
+      const box = word.bbox || {};
+      const coords = [box.x0, box.y0, box.x1, box.y1];
+      if (!coords.every((value) => Number.isFinite(value) && value >= 0 && value <= 1) || box.x1 <= box.x0 || box.y1 <= box.y0) return "";
+      const title = t("editor.ocr_word", { word: word.text, confidence: word.confidence.toFixed(0) });
+      return `<button type="button" class="ac-ocr-word" data-review-block="${esc(blockId)}" ${index == null ? "" : `data-review-cell="${index}"`} data-review-word="${esc(word.text)}" title="${esc(title)}" aria-label="${esc(title)}" style="left:${box.x0 * 100}%;top:${box.y0 * 100}%;width:${(box.x1 - box.x0) * 100}%;height:${(box.y1 - box.y0) * 100}%"></button>`;
+    }).join("") : "";
+    return `<img class="ac-source" src="/api/documents/${esc(document.id)}/pages/${index}/image" alt="${esc(label)}" draggable="false">${markers}`;
+  }
+
   function renderGrid(block, width, height, fontSize) {
     const grid = displayGrid(block);
     const values = tableCells(block);
@@ -738,7 +776,7 @@
       const content = grid.borderless ? cell.content_bbox : null;
       const padding = content ? `padding-left:${Math.max(3, Math.min(w * .85, content.x0 * width - left))}px;padding-top:${Math.max(2, Math.min(h * .65, content.y0 * height - top))}px;` : "";
       const maxFont = Math.min(fontSize, Math.max(5, h / 1.2));
-      return `<textarea class="ac-cell${grid.borderless ? " ac-cell-borderless" : ""}" data-cell-block="${esc(block.id)}" data-cell-index="${index}" data-layout-height="${h}" data-max-font="${maxFont}" aria-label="${esc(label)}" title="${esc(label)}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;font-size:${maxFont}px;${padding}" spellcheck="false">
+      return `<textarea class="ac-cell${grid.borderless ? " ac-cell-borderless" : ""}${reviewClass(cell)}" data-cell-block="${esc(block.id)}" data-cell-index="${index}" data-layout-height="${h}" data-max-font="${maxFont}" aria-label="${esc(label)}" title="${esc(label + reviewTitle(cell))}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;font-size:${maxFont}px;${padding}" spellcheck="false">
 ${esc(values[index])}</textarea>`;
     });
     return cellHtml.join("");
@@ -812,8 +850,11 @@ ${esc(values[index])}</textarea>`;
     const pageWidthPx = Math.max(220, Number(page.width_pt ?? page.widthPt ?? 595) * scale);
     const pageHeightPx = Math.max(220, Number(page.height_pt ?? page.heightPt ?? 842) * scale);
     const blocks = page.blocks || [];
-    const hasSource = !!page.image || document.kind === "pdf";
-    const originalVisible = state.sourceView && hasSource;
+    const hasSource = !!page.image || (document.kind === "pdf" && !!spec.meta?.source_path);
+    const splitVisible = state.splitView && hasSource;
+    const originalVisible = state.sourceView && hasSource && !splitVisible;
+    const reviewWords = pageReviewWords(page);
+    const sourceHtml = hasSource && (splitVisible || originalVisible) ? renderSource(document, page, pageIndex, reviewWords) : "";
     const deskewed = Number.isFinite(page.deskew_angle_deg);
     const hasDeskewedPages = pages.some((item) => Number.isFinite(item.deskew_angle_deg));
     const signature = signatureFor(page, pageIndex);
@@ -838,7 +879,7 @@ ${esc(values[index])}</textarea>`;
       const height = Math.max(1, Math.min(pageHeightPx - top, Math.max(10, 12 * zoomFactor, (y1 - y0) * pageHeightPx + 4 * zoomFactor)));
       const fontSize = blockFontSize(block.kind, zoom);
       const { bold, italic } = blockFormat(block);
-      return `<textarea class="ac-block ac-kind-${esc(block.kind || "paragraph")}" spellcheck="false" data-block-id="${esc(block.id)}" data-layout-height="${height.toFixed(1)}" data-max-font="${fontSize.toFixed(1)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id)}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${height.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px;${bold ? "font-weight:bold;" : ""}${italic ? "font-style:italic;" : ""}">
+      return `<textarea class="ac-block ac-kind-${esc(block.kind || "paragraph")}${reviewClass(block)}" spellcheck="false" data-block-id="${esc(block.id)}" data-layout-height="${height.toFixed(1)}" data-max-font="${fontSize.toFixed(1)}" aria-label="${esc(t("editor.block_aria", { n: index + 1 }))}" title="${esc(block.kind || "paragraph")} · ${esc(block.id + reviewTitle(block))}" style="left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${height.toFixed(1)}px;font-size:${fontSize.toFixed(1)}px;${bold ? "font-weight:bold;" : ""}${italic ? "font-style:italic;" : ""}">
 ${esc(blockDraft(block))}</textarea>`;
     }).join("");
     const emptySheet = blocks.length || originalVisible ? "" : `<div class="ac-empty-sheet">${emptyState("▤", t("editor.no_text_layer"), t("editor.no_text_layer_desc"))}</div>`;
@@ -880,6 +921,8 @@ ${esc(blockDraft(block))}</textarea>`;
       </div>
       <div class="ac-edit-tools">
         ${hasSource ? `<button class="button secondary small" id="toggle-source" aria-pressed="${originalVisible}">${esc(t(originalVisible ? "editor.show_text" : deskewed ? "editor.show_aligned_source" : "editor.show_source"))}</button>` : ""}
+        ${hasSource ? `<button class="button secondary small" id="toggle-split" aria-pressed="${splitVisible}">${esc(t("editor.split_view"))}</button>` : ""}
+        ${reviewWords.length ? `<button class="button secondary small" id="toggle-ocr-review" aria-pressed="${state.showOcrReview}" title="${esc(t("editor.ocr_review_help"))}">${esc(t("editor.ocr_review", { count: reviewWords.length }))}</button>` : ""}
         <button class="button secondary small" id="format-bold" aria-label="${esc(t("editor.bold"))}" aria-pressed="${!!chosenFormat.bold}" ${chosen && !originalVisible ? "" : "disabled"}><strong>B</strong></button>
         <button class="button secondary small" id="format-italic" aria-label="${esc(t("editor.italic"))}" aria-pressed="${!!chosenFormat.italic}" ${chosen && !originalVisible ? "" : "disabled"}><em>I</em></button>
         <button class="button secondary small" id="ink-draw" aria-pressed="${state.inkMode === "draw"}">✎ ${esc(t("editor.sign"))}</button>
@@ -894,10 +937,12 @@ ${esc(blockDraft(block))}</textarea>`;
       <div class="ac-body${state.editorPanelOpen ? " panel-open" : ""}">
         <aside class="ac-thumbs" aria-label="${esc(t("editor.pages"))}">${thumbs}</aside>
         <section class="ac-canvas" id="editor-canvas">
+          ${splitVisible ? `<div class="ac-pair"><div class="ac-pair-column"><div class="ac-pair-label">${esc(t(deskewed ? "editor.show_aligned_source" : "editor.source_image"))}</div><div class="ac-reference-sheet" style="width:${pageWidthPx.toFixed(1)}px;height:${pageHeightPx.toFixed(1)}px">${sourceHtml}</div></div><div class="ac-pair-column"><div class="ac-pair-label">${esc(t("editor.editable_text"))}</div>` : ""}
           <div class="ac-sheet" data-page="${pageIndex}" style="width:${pageWidthPx.toFixed(1)}px;height:${pageHeightPx.toFixed(1)}px">
-            ${originalVisible ? `<img class="ac-source" src="/api/documents/${esc(document.id)}/pages/${pageIndex}/image" alt="${esc(t(deskewed ? "editor.show_aligned_source" : "editor.source_image"))}" draggable="false">` : blocksHtml}${emptySheet}
+            ${originalVisible ? sourceHtml : blocksHtml}${emptySheet}
             <svg id="ink-overlay" class="ac-ink ac-ink-${state.inkMode}" viewBox="0 0 ${pointWidth} ${pointHeight}" preserveAspectRatio="none" aria-hidden="true"><g fill="none" stroke="#12254d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inkPaths(signature, pointWidth, pointHeight)}</g></svg>
           </div>
+          ${splitVisible ? "</div></div>" : ""}
         </section>
         ${sidePanel}
       </div>
@@ -1126,7 +1171,19 @@ ${esc(blockDraft(block))}</textarea>`;
       });
     }
     attachInkHandlers();
-    document.getElementById("toggle-source")?.addEventListener("click", () => { state.sourceView = !state.sourceView; render(); });
+    document.getElementById("toggle-source")?.addEventListener("click", () => { state.sourceView = !state.sourceView; state.splitView = false; render(); });
+    document.getElementById("toggle-split")?.addEventListener("click", () => { state.splitView = !state.splitView; state.sourceView = false; render(); });
+    document.getElementById("toggle-ocr-review")?.addEventListener("click", () => { state.showOcrReview = !state.showOcrReview; render(); });
+    document.querySelectorAll("[data-review-block]").forEach((marker) => marker.addEventListener("click", () => {
+      const { reviewBlock, reviewCell, reviewWord } = marker.dataset;
+      if (state.sourceView) { state.sourceView = false; state.splitView = true; render(); }
+      const id = CSS.escape(reviewBlock);
+      const field = document.querySelector(reviewCell === undefined ? `[data-block-id="${id}"]` : `[data-cell-block="${id}"][data-cell-index="${reviewCell}"]`);
+      if (!field) return;
+      field.focus();
+      const start = field.value.indexOf(reviewWord);
+      if (start >= 0) field.setSelectionRange(start, start + reviewWord.length);
+    }));
     document.getElementById("export-scan")?.addEventListener("click", () => exportDocument("pdf_scan"));
     document.querySelectorAll("[data-restore-revision]").forEach((button) => button.addEventListener("click", () => restoreRevision(button.dataset.restoreRevision)));
     document.getElementById("export-docx")?.addEventListener("click", () => exportDocument("docx"));
@@ -1146,7 +1203,8 @@ ${esc(blockDraft(block))}</textarea>`;
       const page = pages[editorPageIndex(state.currentDocument)];
       if (!canvas || !page) return;
       const base = Number(page.width_pt ?? page.widthPt ?? 595) * (96 / 72);
-      if (base > 0) setEditorZoom(Math.floor(((canvas.clientWidth - 64) / base) * 100));
+      const available = state.splitView && document.querySelector(".ac-pair") ? (canvas.clientWidth - 88) / 2 : canvas.clientWidth - 64;
+      if (base > 0) setEditorZoom(Math.floor((available / base) * 100));
     });
     document.querySelectorAll("#toggle-revisions").forEach((button) => button.addEventListener("click", () => {
       state.editorPanelOpen = !state.editorPanelOpen;
@@ -1258,6 +1316,8 @@ ${esc(blockDraft(block))}</textarea>`;
     state.editorPanelOpen = false;
     state.inkMode = "off";
     state.sourceView = false;
+    state.splitView = false;
+    state.showOcrReview = true;
     render();
     try {
       const [{ document }, revisions] = await Promise.all([

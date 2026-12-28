@@ -62,6 +62,15 @@ impl Span {
         }
     }
 }
+/// Original OCR evidence, independent of subsequent editing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecognizedWord {
+    pub text: String,
+    /// OCR engine confidence on a 0–100 scale.
+    pub confidence: f32,
+    pub bbox: BBox,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub id: String,
@@ -71,6 +80,8 @@ pub struct Block {
     pub bbox: BBox,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<Table>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocr_words: Vec<RecognizedWord>,
 }
 
 /// Grid edges are normalized page coordinates. Each cell covers a rectangular
@@ -95,6 +106,8 @@ pub struct TableCell {
     /// cell is edited so exports preserve its position in the whitespace grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_bbox: Option<BBox>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocr_words: Vec<RecognizedWord>,
 }
 impl Table {
     pub fn cell_bbox(&self, cell: &TableCell) -> BBox {
@@ -160,6 +173,7 @@ impl Block {
             text,
             bbox,
             table: None,
+            ocr_words: vec![],
         }
     }
 }

@@ -145,3 +145,23 @@ jobs:
           rm -f test.log
           exit "$status"
       - run: cargo run --locked -p docforge-cli -- --help
+
+  browser:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/docforge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/docforge-browser" --no-save playwright@1.62.1
+          "$RUNNER_TEMP/docforge-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Build CLI and run editor browser regressions
+        run: |
+          cargo build --locked -p docforge-cli
+          NODE_PATH="$RUNNER_TEMP/docforge-browser/node_modules" node crates/docforge-server/web/tests/editor-layout.cjs ./target/debug/docforge

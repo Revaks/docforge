@@ -5,7 +5,7 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 сравнением документов и веб-редактором. Всё работает локально: сервер слушает только
 `127.0.0.1`, документы не отправляются в облако.
 
-Текущая версия — [**0.1.4**](https://github.com/Revaks/docforge/releases/tag/v0.1.4) (2026-12-27). [История изменений](CHANGELOG.md).
+Текущая версия — [**0.1.5**](https://github.com/Revaks/docforge/releases/tag/v0.1.5) (2026-12-29). [История изменений](CHANGELOG.md).
 
 ## Возможности
 
@@ -24,6 +24,17 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
   прогрессом/SSE, редактирование текста и ячеек таблиц, просмотр исходной
   страницы, автосохранение, история ревизий и рукописная подпись мышью.
 - **CLI**: `inspect`, `convert`, `digitize`, `compare`, `epub-check`, `ui`, `edit`.
+
+## Что нового в 0.1.5
+
+- OCR сохраняет уверенность и координаты исходных слов в абзацах и ячейках.
+  В редакторе подсвечиваются слова с уверенностью ниже 80%.
+- Режим «Рядом с оригиналом» показывает скан и редактируемую страницу при
+  общем масштабе. Нажатие сомнительного слова на скане открывает соответствующее
+  поле текста. Подсветка исходных результатов OCR сохраняется после правок.
+- Если у одной из сторон сравнения отсутствует извлекаемый текст, текстовое
+  сходство недоступно (JSON `null`), а при выборе сравнения страниц остаётся
+  доступна визуальная оценка. Для сравнения текста предварительно выполните OCR.
 
 ## Что нового в 0.1.4
 
@@ -47,13 +58,13 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 
 ## Установка
 
-Готовые сборки доступны на [странице релиза v0.1.4](https://github.com/Revaks/docforge/releases/tag/v0.1.4).
+Готовые сборки доступны на [странице релиза v0.1.5](https://github.com/Revaks/docforge/releases/tag/v0.1.5).
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64, установщик | [DocForge-0.1.4-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.1.4/DocForge-0.1.4-x64.msi) |
-| Windows x64, портативная версия | [docforge-0.1.4-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.1.4/docforge-0.1.4-x86_64-pc-windows-msvc.zip) |
-| Linux x86_64 | [docforge-0.1.4-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.1.4/docforge-0.1.4-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows x64, установщик | [DocForge-0.1.5-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.1.5/DocForge-0.1.5-x64.msi) |
+| Windows x64, портативная версия | [docforge-0.1.5-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.1.5/docforge-0.1.5-x86_64-pc-windows-msvc.zip) |
+| Linux x86_64 | [docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.1.5/docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz) |
 
 ### Windows (x64)
 
@@ -67,7 +78,7 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 ### Linux (x86_64)
 
 ```sh
-tar -xzf docforge-0.1.4-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf docforge-0.1.5-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 docforge "$HOME/.local/bin/docforge"
 docforge --version
 docforge ui
@@ -151,6 +162,10 @@ DocForge не устанавливает внешние инструменты �
 - **PDFium** — библиотека `pdfium-bundled` скачивается в пользовательский кэш
   при первом PDF-действии (нужен доступ к GitHub). Сами документы никуда не
   передаются.
+
+## Дорожная карта
+
+[План версий 0.1.5–0.5.0](docs/ROADMAP.md).
 
 ## Структура репозитория
 

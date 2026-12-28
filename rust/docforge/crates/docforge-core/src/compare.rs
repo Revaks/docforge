@@ -50,7 +50,8 @@ pub struct DiffSummary {
     pub added: usize,
     pub removed: usize,
     pub changed: usize,
-    pub similarity_percent: f32,
+    /// Absent when at least one document has no comparable text.
+    pub similarity_percent: Option<f32>,
 }
 
 /// The ordered paragraph diff and its aggregate summary.
@@ -161,10 +162,16 @@ enum Edit {
 ///
 /// Whitespace within a block is collapsed to one ASCII space. The reported
 /// summary score is `(equal + sum(changed paragraph ratios)) / max(before, after)`;
-/// added and removed paragraphs contribute zero. Two empty documents are 100%.
+/// added and removed paragraphs contribute zero. No score is reported if either side lacks text.
 pub fn compare_documents(before: &DocumentSpec, after: &DocumentSpec) -> DiffResult {
     let before_paragraphs = paragraphs(before);
     let after_paragraphs = paragraphs(after);
+    if before_paragraphs.is_empty() || after_paragraphs.is_empty() {
+        return DiffResult {
+            entries: vec![],
+            summary: summarize(&[], before_paragraphs.len(), after_paragraphs.len()),
+        };
+    }
     let edits = myers_edits(&before_paragraphs, &after_paragraphs);
     let mut entries = Vec::with_capacity(edits.len());
     let mut removed = Vec::new();
@@ -482,10 +489,10 @@ fn summarize(entries: &[DiffEntry], total_before: usize, total_after: usize) -> 
             DiffOp::Added | DiffOp::Removed => None,
         })
         .sum::<f64>();
-    let similarity_percent = if denominator == 0 {
-        100.0
+    let similarity_percent = if total_before == 0 || total_after == 0 {
+        None
     } else {
-        ((weighted_matches * 1000.0 / denominator as f64).round() / 10.0) as f32
+        Some(((weighted_matches * 1000.0 / denominator as f64).round() / 10.0) as f32)
     };
 
     DiffSummary {
@@ -623,10 +630,17 @@ pub fn render_html_report(report: &ComparisonReport) -> String {
         escape_html(&report.b)
     );
     let summary = &report.diff.summary;
+    let similarity = summary
+        .similarity_percent
+        .filter(|_| summary.total_before > 0 && summary.total_after > 0)
+        .map_or_else(
+            || "недоступно — отсутствует извлекаемый текст".to_string(),
+            |score| format!("{:.1}%", finite_percent(score)),
+        );
     let _ = write!(
         html,
-        "<section class=\"summary\"><div class=\"card\"><strong>Сходство текста:</strong> {:.1}%</div><div class=\"card\"><strong>Равно:</strong> {}</div><div class=\"card\"><strong>Добавлено:</strong> {}</div><div class=\"card\"><strong>Удалено:</strong> {}</div><div class=\"card\"><strong>Изменено:</strong> {}</div></section>",
-        finite_percent(summary.similarity_percent),
+        "<section class=\"summary\"><div class=\"card\"><strong>Сходство текста:</strong> {}</div><div class=\"card\"><strong>Равно:</strong> {}</div><div class=\"card\"><strong>Добавлено:</strong> {}</div><div class=\"card\"><strong>Удалено:</strong> {}</div><div class=\"card\"><strong>Изменено:</strong> {}</div></section>",
+        similarity,
         summary.equal,
         summary.added,
         summary.removed,
@@ -750,7 +764,7 @@ mod tests {
         assert_eq!(result.summary.added, 0);
         assert_eq!(result.summary.removed, 0);
         assert_eq!(result.summary.changed, 0);
-        assert_eq!(result.summary.similarity_percent, 100.0);
+        assert_eq!(result.summary.similarity_percent, Some(100.0));
         assert!(result.entries.iter().all(|entry| entry.op == DiffOp::Equal));
     }
 
@@ -790,22 +804,24 @@ mod tests {
         let result = compare_documents(&before, &after);
         assert_eq!(result.summary.equal, 1);
         assert_eq!(result.summary.total_before, 1);
-        assert_eq!(result.summary.similarity_percent, 100.0);
+        assert_eq!(result.summary.similarity_percent, Some(100.0));
         assert!((paragraph_similarity("кот собака", "кот лиса") - 0.5).abs() < 0.001);
         assert_eq!(paragraph_similarity("!!!", "???"), 0.0);
     }
 
     #[test]
-    fn empty_document_similarity_is_defined() {
+    fn missing_text_has_no_similarity_score() {
         let empty = document(&["", "   ", "\n\t"]);
         let result = compare_documents(&empty, &document(&[]));
         assert_eq!(result.summary.total_before, 0);
         assert_eq!(result.summary.total_after, 0);
-        assert_eq!(result.summary.similarity_percent, 100.0);
+        assert_eq!(result.summary.similarity_percent, None);
 
         let added = compare_documents(&empty, &document(&["one paragraph"]));
-        assert_eq!(added.summary.added, 1);
-        assert_eq!(added.summary.similarity_percent, 0.0);
+        assert_eq!(added.summary.total_after, 1);
+        assert_eq!(added.summary.added, 0);
+        assert!(added.entries.is_empty());
+        assert_eq!(added.summary.similarity_percent, None);
     }
 
     #[test]

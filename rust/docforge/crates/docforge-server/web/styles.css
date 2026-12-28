@@ -376,3 +376,12 @@ progress::-moz-progress-bar { border-radius: 99px; background: var(--teal); }
   .app-shell-editor .ac-side-panel { min-height: 0; max-height: none; overflow-y: auto; }
   .app-shell-editor .ac-canvas { min-height: 0; }
 }
+
+/* Parallel source and editable page share one scroll surface and zoom. */
+.ac-pair { display: flex; width: max-content; min-width: 100%; gap: 24px; align-items: flex-start; justify-content: center; }
+.ac-pair-column { flex: 0 0 auto; }
+.ac-pair-label { margin-bottom: 10px; text-align: center; color: var(--muted); font-size: 13px; font-weight: 600; }
+.ac-reference-sheet { position: relative; background: #fff; box-shadow: 0 16px 38px rgba(20,35,55,.16), 0 0 0 1px #d6dfe7; }
+.ac-ocr-word { position: absolute; z-index: 3; min-width: 1px; min-height: 1px; padding: 0; border: 1px solid #b87515; border-radius: 2px; background: rgba(255,181,54,.30); cursor: pointer; }
+.ac-ocr-word:hover, .ac-ocr-word:focus-visible { outline: 2px solid #a35400; background: rgba(255,181,54,.55); }
+.ac-block.ac-ocr-suspect, .ac-cell.ac-ocr-suspect { border-color: #b87515; background: rgba(255,181,54,.14); }

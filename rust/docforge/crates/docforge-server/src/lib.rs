@@ -888,6 +888,19 @@ mod tests {
             "source file must remain intact"
         );
         let blocks = page["blocks"].as_array().unwrap();
+        let mut words = blocks
+            .iter()
+            .filter_map(|block| block["ocr_words"].as_array())
+            .flatten();
+        let word = words
+            .find(|word| {
+                word["text"]
+                    .as_str()
+                    .is_some_and(|text| text.to_ascii_uppercase().contains("OCR"))
+            })
+            .expect("original OCR word evidence");
+        assert!((0.0..=100.0).contains(&word["confidence"].as_f64().unwrap()));
+        assert!(word["bbox"]["x0"].is_number());
         let tables = blocks
             .iter()
             .filter_map(|block| block.get("table"))
@@ -904,6 +917,7 @@ mod tests {
         let cells = table["cells"].as_array().unwrap();
         assert_eq!(cells.len(), 5);
         assert_eq!(cells[0]["column_span"], 2);
+        assert!(!cells[0]["ocr_words"].as_array().unwrap().is_empty());
         assert!(cells[0]["text"]
             .as_str()
             .unwrap()
@@ -965,6 +979,7 @@ mod tests {
                     column_span: 2,
                     text: "Header".into(),
                     content_bbox: None,
+                    ocr_words: vec![],
                 },
                 docforge_core::TableCell {
                     row: 1,
@@ -973,6 +988,7 @@ mod tests {
                     column_span: 1,
                     text: "Old".into(),
                     content_bbox: None,
+                    ocr_words: vec![],
                 },
                 docforge_core::TableCell {
                     row: 1,
@@ -981,6 +997,7 @@ mod tests {
                     column_span: 1,
                     text: String::new(),
                     content_bbox: None,
+                    ocr_words: vec![],
                 },
             ],
         };

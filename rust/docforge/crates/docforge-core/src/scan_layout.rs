@@ -1,7 +1,7 @@
 //! Recover ruled tables independently of Tesseract's paragraph segmentation.
 use image::{DynamicImage, GrayImage, Luma};
 
-use crate::model::{BBox, Block, BlockKind, Span, Table, TableCell};
+use crate::model::{BBox, Block, BlockKind, RecognizedWord, Span, Table, TableCell};
 use crate::ocr::{group_ocr_words, OcrParagraph, OcrWord};
 
 #[derive(Clone, Copy, Debug)]
@@ -259,6 +259,7 @@ fn grid(hs: &[Rule], vs: &[Rule], width: u32, height: u32) -> Option<Table> {
                 column_span,
                 text: String::new(),
                 content_bbox: None,
+                ocr_words: vec![],
             });
         } else {
             // Damaged borders may produce non-rectangular regions; keep those slots separate.
@@ -269,6 +270,7 @@ fn grid(hs: &[Rule], vs: &[Rule], width: u32, height: u32) -> Option<Table> {
                 column_span: 1,
                 text: String::new(),
                 content_bbox: None,
+                ocr_words: vec![],
             }));
         }
     }
@@ -320,6 +322,18 @@ fn text_for_cell(words: &[OcrWord]) -> String {
         .join("\n")
 }
 
+fn recognized_words<'a>(words: impl IntoIterator<Item = &'a OcrWord>) -> Vec<RecognizedWord> {
+    words
+        .into_iter()
+        .filter(|word| (0.0..=100.0).contains(&word.confidence))
+        .map(|word| RecognizedWord {
+            text: word.text.clone(),
+            confidence: word.confidence,
+            bbox: word.bbox,
+        })
+        .collect()
+}
+
 /// A wide intra-line gap is often a column boundary rather than a space.
 /// Preserve separate rectangles even when Tesseract groups them as one line.
 fn push_paragraph(blocks: &mut Vec<Block>, page: usize, paragraph: OcrParagraph) {
@@ -359,16 +373,20 @@ fn push_paragraph(blocks: &mut Vec<Block>, page: usize, paragraph: OcrParagraph)
                 .map(|word| word.text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            blocks.push(Block::new(page, 0, BlockKind::Paragraph, text, bbox));
+            let mut block = Block::new(page, 0, BlockKind::Paragraph, text, bbox);
+            block.ocr_words = recognized_words(segment);
+            blocks.push(block);
         }
     } else if !paragraph.text.trim().is_empty() {
-        blocks.push(Block::new(
+        let mut block = Block::new(
             page,
             0,
             BlockKind::Paragraph,
             paragraph.text.trim(),
             paragraph.bbox,
-        ));
+        );
+        block.ocr_words = recognized_words(paragraph.lines.iter().flat_map(|line| &line.words));
+        blocks.push(block);
     }
 }
 
@@ -415,6 +433,7 @@ pub(crate) fn build_blocks(
             };
             let cell = &mut table.cells[index];
             cell.text = text_for_cell(best);
+            cell.ocr_words = recognized_words(best);
             if table.borderless {
                 cell.content_bbox = best.iter().map(|word| word.bbox).reduce(|a, b| {
                     BBox::new(
@@ -554,7 +573,13 @@ mod tests {
         let blocks = build_blocks(0, groups, layout.tables, &[]);
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0].text, "Outside");
+        assert_eq!(blocks[0].ocr_words[0].text, "Outside");
+        assert_eq!(blocks[0].ocr_words[0].confidence, 95.0);
         assert_eq!(blocks[1].table.as_ref().unwrap().cells[0].text, "Header");
+        assert_eq!(
+            blocks[1].table.as_ref().unwrap().cells[0].ocr_words[0].text,
+            "Header"
+        );
         assert_eq!(blocks[2].table.as_ref().unwrap().cells[0].text, "Merged");
         assert!(blocks[1]
             .table

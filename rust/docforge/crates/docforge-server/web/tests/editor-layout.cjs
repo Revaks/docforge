@@ -14,7 +14,7 @@ const block = (id, kind, text, bbox) => ({
   spans: [{ text, bold: false, italic: false, lang: null, note_ref: null }],
 });
 
-function fixture() {
+function fixture(sourcePath) {
   // Measured glyph bounds can be shorter than a browser line box. The dense
   // body contains substantially more text than fits using a fixed 14px font.
   const paragraph = 'The editor preserves document content in its original page rectangle. '.repeat(24).trim();
@@ -25,12 +25,18 @@ function fixture() {
     block('p0-b003', 'paragraph', paragraph, bounds(.10, .30, .87, .73)),
     block('p0-b004', 'footnote', '\nСноска с сохранённым переводом строки.', bounds(.10, .80, .87, .87)),
   ];
+  blocks[0].ocr_words = [
+    { text: 'Синтетический', confidence: 45, bbox: bounds(.36, .12, .55, .137) },
+    { text: 'автор', confidence: 95, bbox: bounds(.57, .12, .65, .137) },
+  ];
   const cells = [
     { row: 0, column: 0, row_span: 1, column_span: 1, text: 'Item' },
     { row: 0, column: 1, row_span: 1, column_span: 1, text: 'Amount' },
     { row: 1, column: 0, row_span: 1, column_span: 1, text: 'Long description\nSecond line' },
     { row: 1, column: 1, row_span: 1, column_span: 1, text: '123.45' },
   ];
+  cells[1].ocr_words = [{ text: 'Amount', confidence: 61, bbox: bounds(.58, .11, .71, .15) }];
+  const image = { path: sourcePath, width: 16, height: 16 };
   const table = block('p1-b000', 'table', 'Item\tAmount\nLong description Second line\t123.45', bounds(.10, .10, .85, .24));
   table.table = { columns: [.1, .55, .85], rows: [.1, .155, .24], cells, borderless: true };
   return {
@@ -40,8 +46,8 @@ function fixture() {
       version: 1, title: 'Editor layout regression', author: '', language: 'ru,en',
       meta: { source_path: null, created_at: null, page_count: 2 },
       pages: [
-        { index: 0, width_pt: 405.35, height_pt: 575.43, blocks, image: null },
-        { index: 1, width_pt: 405.35, height_pt: 575.43, blocks: [table], image: null },
+        { index: 0, width_pt: 405.35, height_pt: 575.43, blocks, image },
+        { index: 1, width_pt: 405.35, height_pt: 575.43, blocks: [table], image },
       ],
     },
   };
@@ -80,7 +86,9 @@ async function run() {
   let server;
   let browser;
   try {
-    const document = fixture();
+    const sourcePath = path.join(data, 'source.png');
+    fs.writeFileSync(sourcePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGP8//8/AymAiSTVoxpGNQwpDQBVbQMdPVIhQwAAAABJRU5ErkJggg==', 'base64'));
+    const document = fixture(sourcePath);
     fs.mkdirSync(path.join(data, 'documents'));
     fs.writeFileSync(path.join(data, 'documents', `${documentId}.json`), JSON.stringify(document));
     server = spawn(binary, ['ui', '--port', '0', '--data-dir', data], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -96,6 +104,23 @@ async function run() {
     await page.locator('.ac-block').first().waitFor();
     const initialText = document.spec.pages[0].blocks.map((item) => item.text);
     await checkFields(page, '.ac-block', initialText);
+    assert.equal(await page.locator('.ac-ocr-suspect').count(), 1);
+    await page.locator('#toggle-split').click();
+    assert.equal(await page.locator('.ac-reference-sheet .ac-source').count(), 1);
+    await page.waitForFunction(() => document.querySelector('.ac-reference-sheet img')?.naturalWidth > 0);
+    assert.equal(await page.locator('.ac-ocr-word').count(), 1);
+    await page.locator('#editor-zoom-fit').click();
+    assert.equal(await page.locator('.ac-sheet').count(), 1);
+    await page.locator('.ac-ocr-word').click();
+    assert.equal(await page.locator('[data-block-id="p0-b000"]').evaluate((field) => field.value.slice(field.selectionStart, field.selectionEnd)), 'Синтетический');
+    await page.locator('#toggle-ocr-review').click();
+    assert.equal(await page.locator('.ac-ocr-word, .ac-ocr-suspect').count(), 0);
+    await page.locator('#toggle-ocr-review').click();
+    await page.locator('#editor-next-page').click();
+    await page.locator('.ac-ocr-word').click();
+    assert.equal(await page.locator('[data-cell-index="1"]').evaluate((field) => field.value.slice(field.selectionStart, field.selectionEnd)), 'Amount');
+    await page.locator('#editor-prev-page').click();
+    await page.locator('#toggle-split').click();
     for (let i = 0; i < 5; i++) await page.locator('#editor-zoom-out').click();
     await checkFields(page, '.ac-block', initialText);
     await page.locator('#editor-zoom-fit').click();
@@ -133,6 +158,35 @@ async function run() {
     await page.reload();
     await heading.waitFor();
     assert.equal(await heading.inputValue(), longText);
+
+    const uploadScan = async (name) => {
+      const response = await context.request.post('/api/uploads', { headers: { Origin: address }, multipart: {
+        language: 'en', file: { name, mimeType: 'image/png', buffer: fs.readFileSync(sourcePath) },
+      } });
+      assert.equal(response.status(), 201);
+      return (await response.json()).document.id;
+    };
+    const aId = await uploadScan('scan-a.png');
+    const bId = await uploadScan('scan-b.png');
+    const response = await context.request.post('/api/jobs', { headers: { Origin: address }, data: { kind: 'compare', aId, bId, pages: true } });
+    assert.equal(response.status(), 202);
+    const jobId = (await response.json()).job.id;
+    let completedJob;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      completedJob = (await (await context.request.get(`/api/jobs/${jobId}`)).json()).job;
+      if (completedJob.status === 'done' || completedJob.status === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(completedJob?.status, 'done', JSON.stringify(completedJob));
+    const result = completedJob.output;
+    assert.equal(result.diff.summary.similarity_percent, null);
+    assert.deepEqual(result.diff.entries, []);
+    assert.equal(result.pages[0].similarity, 100);
+    await page.goto('/#jobs');
+    const job = page.locator(`[data-job-card="${jobId}"]`);
+    await job.locator('.compare-result').waitFor();
+    assert.match(await job.locator('.compare-result .notice').innerText(), /Unavailable|Недоступна/);
+    assert.equal(await job.locator('.page-sim-row strong').innerText(), '100.0%');
     assert.deepEqual(errors, []);
     console.log('Editor layout regression passed.');
   } finally {
