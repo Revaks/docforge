@@ -13,7 +13,7 @@ fn main() {
     configure_webview2_runtime();
 
     let data_dir = docforge_server::data_directory(None);
-    let server = start_server(data_dir.clone());
+    let server = start_server(data_dir);
     let result = tauri::Builder::default()
         .setup(move |app| {
             let url = match server.recv_timeout(SERVER_START_TIMEOUT) {
@@ -37,16 +37,6 @@ fn main() {
                 std::io::Error::other(message)
             })?;
 
-            let webview_data_dir = data_dir.join("webview");
-            if let Err(error) = std::fs::create_dir_all(&webview_data_dir) {
-                let message = format!(
-                    "Не удалось создать каталог данных WebView2 «{}»: {error}",
-                    webview_data_dir.display()
-                );
-                show_error(&message);
-                return Err(std::io::Error::other(message).into());
-            }
-
             let window = WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -56,7 +46,6 @@ fn main() {
             .inner_size(1280.0, 820.0)
             .min_inner_size(960.0, 640.0)
             .center()
-            .data_directory(webview_data_dir.clone())
             .build();
 
             match window {
@@ -77,7 +66,6 @@ fn main() {
                         .inner_size(1280.0, 820.0)
                         .min_inner_size(960.0, 640.0)
                         .center()
-                        .data_directory(webview_data_dir)
                         .build()
                         .map(|_| ())
                         .map_err(|fallback| {
