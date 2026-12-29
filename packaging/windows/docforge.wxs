@@ -10,7 +10,8 @@
              Compressed="yes"
              InstallScope="perMachine"
              Platform="x64" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of DocForge is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of DocForge is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Revaks/docforge" />
@@ -31,8 +32,6 @@
       <ComponentRef Id="ThirdPartyDocs" />
       <ComponentRef Id="VCRuntimeRoot" />
       <ComponentRef Id="VCRuntimeBin" />
-      <ComponentRef Id="StartMenuShortcut" />
-      <ComponentRef Id="DesktopShortcut" />
       <ComponentGroupRef Id="ResourcesComponents" />
     </Feature>
 
@@ -68,7 +67,20 @@
         <File Id="DocForgeExeFile"
               Name="DocForge.exe"
               Source="$(var.StageDir)\DocForge.exe"
-              KeyPath="yes" />
+              KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut"
+                    Directory="ProgramMenuDir"
+                    Name="DocForge"
+                    Description="DocForge - local document workspace"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Icon="DocForgeIcon" />
+          <Shortcut Id="DesktopShortcut"
+                    Directory="CommonDesktopFolder"
+                    Name="DocForge"
+                    Description="DocForge - local document workspace"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Icon="DocForgeIcon" />
+        </File>
       </Component>
       <Component Id="ReadmeDocs" Guid="*">
         <File Id="ReadmeFile"
@@ -125,42 +137,6 @@
         <File Id="VCBinVcruntime" Name="vcruntime140.dll" Source="$(var.StageDir)\bin\vcruntime140.dll" KeyPath="yes" />
         <File Id="VCBinVcruntime1" Name="vcruntime140_1.dll" Source="$(var.StageDir)\bin\vcruntime140_1.dll" />
         <File Id="VCBinVcruntimeThreads" Name="vcruntime140_threads.dll" Source="$(var.StageDir)\bin\vcruntime140_threads.dll" />
-      </Component>
-    </DirectoryRef>
-  </Fragment>
-
-  <Fragment>
-    <DirectoryRef Id="ProgramMenuDir">
-      <Component Id="StartMenuShortcut" Guid="*">
-        <Shortcut Id="StartMenuShortcut"
-                  Name="DocForge"
-                  Description="DocForge - local document workspace"
-                  Target="[INSTALLFOLDER]DocForge.exe"
-                  WorkingDirectory="INSTALLFOLDER"
-                  Icon="DocForgeIcon" />
-        <RegistryValue Root="HKLM"
-                       Key="Software\DocForge"
-                       Name="StartMenuShortcut"
-                       Type="integer"
-                       Value="1"
-                       KeyPath="yes" />
-      </Component>
-    </DirectoryRef>
-
-    <DirectoryRef Id="CommonDesktopFolder">
-      <Component Id="DesktopShortcut" Guid="*">
-        <Shortcut Id="DesktopShortcut"
-                  Name="DocForge"
-                  Description="DocForge - local document workspace"
-                  Target="[INSTALLFOLDER]DocForge.exe"
-                  WorkingDirectory="INSTALLFOLDER"
-                  Icon="DocForgeIcon" />
-        <RegistryValue Root="HKLM"
-                       Key="Software\DocForge"
-                       Name="DesktopShortcut"
-                       Type="integer"
-                       Value="1"
-                       KeyPath="yes" />
       </Component>
     </DirectoryRef>
   </Fragment>

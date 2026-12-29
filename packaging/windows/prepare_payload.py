@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -146,32 +147,47 @@ def download(
     last_error: Exception | None = None
     for url in urls:
         part = target.with_suffix(target.suffix + ".part")
-        try:
-            print(f"fetch   {filename} from {url}", flush=True)
-            started = time.time()
-            request = urllib.request.Request(url, headers={"User-Agent": "docforge-build/1.0"})
-            with urllib.request.urlopen(request, timeout=180) as response, part.open("wb") as handle:
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-            if not file_ok(part, sha256, size):
-                actual = sha256_file(part)
-                raise RuntimeError(f"checksum mismatch for {filename}: {actual} != {sha256}")
-            os.replace(part, target)
-            print(
-                f"        {target.stat().st_size} bytes in {time.time() - started:.1f}s",
-                flush=True,
-            )
-            return target
-        except Exception as error:  # noqa: BLE001 - try the next mirror
-            last_error = error
-            print(f"        failed: {error}", flush=True)
+        for attempt in range(1, 6):
             try:
-                part.unlink()
-            except FileNotFoundError:
-                pass
+                print(f"fetch   {filename} from {url}", flush=True)
+                started = time.time()
+                request = urllib.request.Request(url, headers={"User-Agent": "docforge-build/1.0"})
+                with urllib.request.urlopen(request, timeout=180) as response, part.open("wb") as handle:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                if not file_ok(part, sha256, size):
+                    actual = sha256_file(part)
+                    raise RuntimeError(f"checksum mismatch for {filename}: {actual} != {sha256}")
+                os.replace(part, target)
+                print(
+                    f"        {target.stat().st_size} bytes in {time.time() - started:.1f}s",
+                    flush=True,
+                )
+                return target
+            except Exception as error:  # noqa: BLE001 - try the next mirror or retry
+                last_error = error
+                print(f"        failed (attempt {attempt}/5): {error}", flush=True)
+                try:
+                    part.unlink()
+                except FileNotFoundError:
+                    pass
+                retryable = False
+                delay = min(60, attempt * 5)
+                if isinstance(error, urllib.error.HTTPError):
+                    retryable = error.code in (429, 500, 502, 503, 504)
+                    retry_after = error.headers.get("Retry-After") if error.headers else None
+                    if retry_after and retry_after.strip().isdigit():
+                        delay = max(delay, min(120, int(retry_after)))
+                elif isinstance(error, urllib.error.URLError):
+                    retryable = True
+                if retryable and attempt < 5:
+                    print(f"        retrying in {delay}s", flush=True)
+                    time.sleep(delay)
+                    continue
+                break
     raise SystemExit(f"could not download {filename}: {last_error}")
 
 
@@ -324,7 +340,7 @@ def prepare_tesseract(sevenzip: Path, cache: Path) -> Path:
     return extracted
 
 
-def prepare_tessdata(cache: Path, workers: int = 8) -> tuple[Path, dict]:
+def prepare_tessdata(cache: Path, workers: int = 3) -> tuple[Path, dict]:
     lock = json.loads(TESSDATA_LOCK.read_text(encoding="utf-8"))
     target = cache / "downloads" / "tessdata"
     target.mkdir(parents=True, exist_ok=True)
