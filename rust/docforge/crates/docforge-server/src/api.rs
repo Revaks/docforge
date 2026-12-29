@@ -239,33 +239,16 @@ async fn system() -> Json<SystemResponse> {
         version: crate::VERSION,
         ocr_engine: docforge_core::ocr::selected_ocr_engine(),
         tools: ToolAvailability {
-            tesseract: executable_available("tesseract"),
-            soffice: executable_available("soffice"),
-            epubcheck: executable_available("epubcheck"),
-            java: executable_available("java"),
+            tesseract: docforge_core::tools::program_available(
+                &docforge_core::tools::tesseract_program(),
+            ),
+            soffice: docforge_core::tools::program_available(
+                &docforge_core::tools::libreoffice_program(),
+            ),
+            epubcheck: docforge_core::tools::epubcheck_available(),
+            java: docforge_core::tools::java_available(),
             cyrillic_font: font.map(|path| path.to_string_lossy().into_owned()),
         },
-    })
-}
-
-fn executable_available(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    #[cfg(windows)]
-    let extensions = std::env::var("PATHEXT")
-        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
-        .split(';')
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    #[cfg(not(windows))]
-    let extensions = [String::new()];
-
-    std::env::split_paths(&path).any(|directory| {
-        extensions.iter().any(|extension| {
-            let candidate = directory.join(format!("{program}{extension}"));
-            candidate.is_file()
-        })
     })
 }
 

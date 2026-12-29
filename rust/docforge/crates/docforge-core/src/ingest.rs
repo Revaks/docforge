@@ -49,7 +49,10 @@ fn with_pdfium<T>(operation: impl FnOnce(&Pdfium) -> T) -> Result<T, IngestError
     let mut guard = ENGINE.lock().unwrap_or_else(|err| err.into_inner());
     let engine = match guard.as_ref() {
         Some(engine) => engine,
-        None => guard.insert(pdfium_bundled::bind_pdfium_silent()?),
+        None => guard.insert(match crate::tools::pdfium_library_path() {
+            Some(path) => pdfium_bundled::bind_pdfium_from_path(&path)?,
+            None => pdfium_bundled::bind_pdfium_silent()?,
+        }),
     };
     Ok(operation(engine))
 }

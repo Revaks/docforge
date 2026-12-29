@@ -32,7 +32,7 @@ pub(crate) async fn run_edit(
         return ExitCode::from(3);
     }
 
-    let data_dir = resolve_data_dir(requested_data_dir);
+    let data_dir = docforge_server::data_directory(requested_data_dir);
     let state = match AppState::new(&data_dir) {
         Ok(state) => state,
         Err(error) => {
@@ -55,12 +55,6 @@ pub(crate) async fn run_edit(
             ExitCode::FAILURE
         }
     }
-}
-
-pub(crate) fn resolve_data_dir(requested: Option<PathBuf>) -> PathBuf {
-    requested
-        .or_else(|| std::env::var_os("DOCFORGE_DATA_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("./docforge-data"))
 }
 
 fn open_browser(url: &str) {

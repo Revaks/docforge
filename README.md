@@ -1,14 +1,19 @@
 # DocForge
 
-**Локальное приложение для работы с документами** на Rust с конвертацией
+**Локальное настольное приложение для работы с документами** на Rust с конвертацией
 PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR → searchable PDF/DOCX),
-сравнением документов и веб-редактором. Всё работает локально: сервер слушает только
-`127.0.0.1`, документы не отправляются в облако.
+сравнением документов и встроенным редактором. Всё работает локально: сервер слушает только
+`127.0.0.1`, документы не отправляются в облако. На Windows приложение открывается
+в собственном окне, без браузера.
 
-Текущая версия — [**0.2.0**](https://github.com/Revaks/docforge/releases/tag/v0.2.0) (2026-12-29). [История изменений](CHANGELOG.md).
+Текущая версия — [**0.3.0**](https://github.com/Revaks/docforge/releases/tag/v0.3.0) (2026-12-29). [История изменений](CHANGELOG.md).
 
 ## Возможности
 
+- **Настольное приложение Windows**: собственное окно со встроенным WebView2,
+  ярлыки на рабочем столе и в меню «Пуск», значок приложения. В установщик уже
+  входят OCR, PDF-движок, офисный конвертер и среда выполнения — ничего не нужно
+  доустанавливать или скачивать после установки.
 - **Конвертация**: PDF → EPUB 3 / DOCX, DOCX → `DocumentSpec` / DOCX, DOCX → PDF
   через LibreOffice, проверка EPUB (`epub-check`).
 - **Оцифровка**: OCR (`tesseract`) для PDF и изображений PNG/JPEG/TIFF/BMP/WebP и
@@ -19,11 +24,38 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 - **Сравнение**: попараграфный diff (`equal`/`added`/`removed`/`changed`),
   JSON- и HTML-отчёты, попиксельная схожесть страниц PDF/растров (DOCX — через
   LibreOffice).
-- **Веб-интерфейс**: `docforge ui` — локальный сервер + встроенная SPA (Convert,
-  Digitize, Compare, Editor, Jobs, Settings): загрузка файлов, фоновые задачи с
-  прогрессом/SSE, редактирование текста и ячеек таблиц, просмотр исходной
-  страницы, автосохранение, история ревизий и рукописная подпись мышью.
+- **Встроенный интерфейс**: локальный сервер + SPA (Convert, Digitize, Compare,
+  Editor, Jobs, Settings): загрузка файлов, фоновые задачи с прогрессом/SSE,
+  редактирование текста и ячеек таблиц, просмотр исходной страницы,
+  автосохранение, история ревизий и рукописная подпись мышью. В настольном
+  приложении интерфейс открывается в своём окне; `docforge ui` по-прежнему
+  поднимает его в браузере для CLI-сценариев.
 - **CLI**: `inspect`, `convert`, `digitize`, `compare`, `epub-check`, `ui`, `edit`.
+
+## Что нового в 0.3.0
+
+- DocForge стал самостоятельным настольным приложением для Windows x64:
+  собственное окно с встроенным WebView2, без браузера. Ярлыки «DocForge»
+  создаются на рабочем столе и в меню «Пуск», у приложения есть значок.
+- Один MSI-установщик содержит всё необходимое: Tesseract OCR 5.5.6 со всеми
+  языковыми моделями `tessdata_fast`, PDFium, DejaVu Sans, LibreOffice 26.8.4,
+  Java 21, EPUBCheck 5.4.0, фиксированную версию WebView2 и Visual C++
+  Runtime. Интернет и отдельные установки после установки не нужны.
+- Установщик получил нормальный мастер: приветствие, выбор каталога установки,
+  подтверждение, прогресс и финальный экран. Приложение устанавливается в
+  `C:\Program Files\DocForge`; `docforge.exe` доступен в `bin` и добавляется в
+  `PATH`.
+- Данные приложения по умолчанию хранятся в `%LOCALAPPDATA%\DocForge` (раньше —
+  в `./docforge-data`), поэтому установка из `Program Files` больше не приводит
+  к ошибке доступа.
+- `docforge` теперь использует `soffice.com` для конвертации DOCX и корректно
+  дожидается завершения процесса; системные проверки показывают встроенные
+  компоненты, а предупреждение о «доустановке OCR» из интерфейса убрано.
+- Для Windows 10 установщик выдаёт фиксированному WebView2 нужные разрешения
+  пакетам приложений; если встроенный runtime недоступен, приложение
+  автоматически пробует системный WebView2.
+- Linux-сборка остаётся CLI-архивом; Windows ZIP остаётся компактным CLI-архивом
+  для сценариев автоматизации.
 
 ## Что нового в 0.2.0
 
@@ -66,40 +98,62 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 
 ## Установка
 
-Готовые сборки доступны на [странице релиза v0.2.0](https://github.com/Revaks/docforge/releases/tag/v0.2.0).
+Готовые сборки доступны на [странице релиза v0.3.0](https://github.com/Revaks/docforge/releases/tag/v0.3.0).
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64, установщик | [DocForge-0.2.0-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.2.0/DocForge-0.2.0-x64.msi) |
-| Windows x64, портативная версия | [docforge-0.2.0-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.2.0/docforge-0.2.0-x86_64-pc-windows-msvc.zip) |
-| Linux x86_64 | [docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.2.0/docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows x64, установщик (настольное приложение + всё необходимое) | [DocForge-0.3.0-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.3.0/DocForge-0.3.0-x64.msi) |
+| Windows x64, CLI-архив (без встроенных компонентов) | [docforge-0.3.0-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.3.0/docforge-0.3.0-x86_64-pc-windows-msvc.zip) |
+| Linux x86_64, CLI | [docforge-0.3.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.3.0/docforge-0.3.0-x86_64-unknown-linux-gnu.tar.gz) |
 
 ### Windows (x64)
 
-Запустите MSI. Установщик размещает `docforge.exe` в `C:\Program Files\DocForge`,
-добавляет каталог в системный `PATH` и кладёт README. Откройте новый PowerShell
-и выполните `docforge --version`, затем `docforge ui`.
+Запустите `DocForge-0.3.0-x64.msi` и пройдите мастер установки. Установщик
+размещает приложение в `C:\Program Files\DocForge`, создаёт ярлыки «DocForge»
+на рабочем столе и в меню «Пуск», добавляет `bin` в системный `PATH`. В
+установщике уже есть Tesseract, языковые модели, PDFium, LibreOffice, Java,
+EPUBCheck, WebView2 и Visual C++ Runtime — после установки ничего не нужно
+докачивать или устанавливать вручную. Интернет для установки не требуется.
 
-Для портативной версии распакуйте ZIP и запустите `.\docforge.exe ui` из
-каталога с бинарником.
+Запустите DocForge с рабочего стола или из меню «Пуск»: откроется собственное
+окно приложения, браузер не используется. Данные и документы по умолчанию
+хранятся в `%LOCALAPPDATA%\DocForge`.
+
+CLI-бинарник `docforge.exe` также установлен в `C:\Program Files\DocForge\bin`
+и доступен из нового окна терминала:
+
+```powershell
+docforge --version
+docforge ui
+```
+
+Windows ZIP содержит только CLI-бинарник и не включает встроенные компоненты;
+он предназначен для автоматизации и использования системных инструментов.
+Команды `docforge ui` и `docforge edit` в CLI по-прежнему открывают интерфейс в
+браузере; настольное приложение использует собственное окно.
 
 ### Linux (x86_64)
 
 ```sh
-tar -xzf docforge-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf docforge-0.3.0-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 docforge "$HOME/.local/bin/docforge"
 docforge --version
 docforge ui
 ```
 
-Каталог `~/.local/bin` должен входить в `PATH`. При обновлении остановите
-запущенный сервер, замените бинарник приведённой командой `install` и снова
-запустите `docforge ui` из прежнего рабочего каталога. Для явного выбора каталога
-документов используйте `docforge ui --data-dir /путь/к/docforge-data`.
+Каталог `~/.local/bin` должен входить в `PATH`. Linux-архив содержит только CLI;
+Tesseract, LibreOffice, Java/EPUBCheck и шрифт должны быть доступны в системе или
+через переменные окружения `DOCFORGE_TESSERACT`/`DOCFORGE_TESSDATA_DIR`,
+`DOCFORGE_SOFFICE`, `DOCFORGE_JAVA`/`DOCFORGE_EPUBCHECK_JAR`,
+`DOCFORGE_FONT_PATH` и `PDFIUM_LIB_PATH`. Данные по умолчанию хранятся в
+`$XDG_DATA_HOME/DocForge` или `~/.local/share/DocForge`; явный каталог задаётся
+через `docforge ui --data-dir /путь/к/данным`. При обновлении остановите
+запущенный сервер, замените бинарник командой `install` и снова запустите
+`docforge ui`.
 
 ### Сборка из исходников
 
-Нужен Rust stable:
+Нужен Rust stable. CLI и сервер собираются из основного workspace:
 
 ```sh
 cd rust/docforge
@@ -107,10 +161,32 @@ cargo build --release --locked -p docforge-cli
 ./target/release/docforge --help
 ```
 
+Настольное приложение и полный MSI собираются только на Windows x64. Помимо
+Rust понадобятся Python 3, 7-Zip и WiX Toolset v3.14; `lessmsi` скрипт
+подготовки загрузит сам:
+
+```powershell
+cd rust/docforge
+cargo build --release --locked -p docforge-cli
+cd ..\docforge-desktop
+cargo build --release --locked
+cd ..\..
+python packaging\windows\prepare_payload.py
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-msi.ps1 -Version 0.3.0
+```
+
+`prepare_payload.py` скачивает закреплённые версии Tesseract, PDFium, DejaVu,
+LibreOffice, Java, EPUBCheck и WebView2 (около 1,2–1,4 ГБ), проверяет SHA-256 и
+собирает каталог `dist\windows\stage`. Готовый установщик появляется в
+`dist\windows\DocForge-0.3.0-x64.msi`.
+
 ## Быстрый старт
 
+Для установленного настольного приложения просто запустите DocForge из ярлыка —
+окно откроется само, без браузера. Команды ниже предназначены для CLI:
+
 ```sh
-# Локальный веб-интерфейс: откройте напечатанную ссылку с #token=...
+# Веб-интерфейс из CLI: откройте напечатанную ссылку с #token=...
 docforge ui --port 8765
 docforge edit book.pdf --port 8765
 
@@ -156,20 +232,36 @@ docforge epub-check book.epub
 | PDF (оригинал / выровненный скан) | Исходное или выровненное изображение страницы, подпись и исправленный поисковый слой. |
 | EPUB | Текст, таблицы и подпись в адаптивном макете для чтения. |
 
-## Внешние зависимости (опционально)
+## Внешние зависимости
 
-DocForge не устанавливает внешние инструменты автоматически и сообщает честную
-ошибку, если их нет:
+**Полный Windows MSI уже содержит всё необходимое** — отдельно устанавливать
+OCR, LibreOffice, Java, шрифты или WebView2 не нужно. В него входят:
 
-- **Tesseract OCR** (`tesseract`, языковые данные `eng`/`rus` и др.) — для
-  `digitize`/OCR. Без него доступны остальные функции.
-- **LibreOffice** (`soffice`) — для DOCX → PDF и рендера DOCX в compare.
-- **Java + EPUBCheck** — для `epub-check` (структура EPUB в тестах проверяется и без него).
-- **TTF-шрифт с кириллицей** (DejaVu Sans, Liberation Sans, Arial) — для
-  searchable PDF; можно задать путь через `DOCFORGE_FONT_PATH`.
-- **PDFium** — библиотека `pdfium-bundled` скачивается в пользовательский кэш
-  при первом PDF-действии (нужен доступ к GitHub). Сами документы никуда не
-  передаются.
+- **Tesseract OCR 5.5.6** и все 126 корневых языковых моделей `tessdata_fast`
+  (включая `rus`, `eng` и `osd`) — для `digitize`/OCR;
+- **LibreOffice 26.8.4** — для DOCX → PDF и рендера DOCX в compare;
+- **Java 21 (Eclipse Temurin JRE)** и **EPUBCheck 5.4.0** — для `epub-check`;
+- **DejaVu Sans** — шрифт с кириллицей для searchable PDF;
+- **PDFium** — для чтения и рендера PDF;
+- **Microsoft Edge WebView2 Runtime 159.0.4402.78 (fixed version)** — для
+  настольного окна;
+- **Visual C++ Runtime 14.44 (x64)** — для приложения, Tesseract и LibreOffice.
+
+Windows CLI-архив и Linux-архив содержат только бинарник и ищут инструменты в
+системе; их можно указать явно через переменные окружения:
+
+- `DOCFORGE_TESSERACT`, `DOCFORGE_TESSDATA_DIR` — Tesseract и каталог языковых
+  моделей;
+- `DOCFORGE_SOFFICE` — LibreOffice (`soffice`/`soffice.com`);
+- `DOCFORGE_JAVA`, `DOCFORGE_EPUBCHECK_JAR` — Java и `epubcheck.jar`;
+- `DOCFORGE_FONT_PATH` — TTF-шрифт с кириллицей;
+- `PDFIUM_LIB_PATH` — путь к `pdfium.dll`/`libpdfium.so`.
+
+Если в CLI-сборке нужный инструмент или модель отсутствуют, команда сообщает
+причину и возвращает код 2. `pdfium-bundled` может загрузить PDFium в
+пользовательский кэш при первом PDF-действии, если библиотека не задана и не
+встроена. Опциональный адаптер PaddleOCR требует отдельно установленный Python
+и локальные модели; по умолчанию используется Tesseract.
 
 ## Дорожная карта
 
@@ -180,7 +272,9 @@ DocForge не устанавливает внешние инструменты �
 | Путь | Что внутри |
 |---|---|
 | `rust/docforge/` | Основной standalone Rust Cargo workspace: `docforge-core`, `docforge-cli`, `docforge-server`, встроенная SPA `web/`, тесты и CI. |
-| `packaging/windows/` | WiX-исходник для сборки MSI-установщика. |
+| `rust/docforge-desktop/` | Настольная оболочка Windows: Tauri 2, WebView2, собственное окно, значки и Tauri-конфигурация. |
+| `packaging/windows/` | WiX-исходник, мастер установки, значок, скрипты загрузки компонентов и сборки MSI. |
+| `THIRD_PARTY_NOTICES.md` | Перечень встроенных компонентов и их лицензий. |
 | `docs/` | `RUST_STATUS.md` (детальный статус), `NEXT_STEPS.md` (что осталось вручную проверить), `TS_PROTOTYPE_REVIEW.md`. |
 | `materials/` | Исходные материалы проекта: бриф, план реализации, research, референсный `pdf2epub-ai`. |
 | `nextjs-prototype/` | Справочный TS/Next.js-прототип UX/алгоритмов (не используется в сборке DocForge). |
@@ -199,11 +293,18 @@ cargo run --locked -p docforge-cli -- --help
 GitHub Actions (`.github/workflows/docforge.yml`) запускает fmt, strict Clippy,
 все тесты и `--help` на Ubuntu и Windows; Ubuntu дополнительно прогоняет
 обязательный OCR e2e (Tesseract `eng`/`rus`) и DOCX → PDF через LibreOffice.
+Отдельная Windows-задача проверяет сборку и Clippy настольной оболочки.
 Релизный workflow (`.github/workflows/release.yml`) собирает Linux/Windows
-бинарники и MSI-установщик и прикладывает их к GitHub Release по тегу `v*`.
+CLI-бинарники, готовит полный Windows payload и MSI-установщик и прикладывает
+их к GitHub Release по тегу `v*`.
 
 ## Ограничения
 
+- Настольное приложение поставляется только для Windows x64; Linux-сборка
+  остаётся CLI-архивом.
+- Полный Windows MSI занимает больше гигабайта, потому что содержит Tesseract,
+  все языковые модели, LibreOffice, Java, WebView2 и другие компоненты. Для
+  минимальной установки без настольного приложения используйте CLI-архив.
 - Качество OCR зависит от скана и языковых моделей Tesseract. Автовыравнивание
   исправляет наклон в плоскости примерно до ±24° при достаточной уверенности.
 - Таблицы с неявными объединениями, нерегулярной структурой и слабым контрастом

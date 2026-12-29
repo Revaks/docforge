@@ -1,0 +1,24 @@
+[package]
+name = "docforge-desktop"
+version = "0.3.0"
+edition = "2021"
+description = "DocForge — настольное приложение для Windows"
+license = "MIT OR Apache-2.0"
+build = "build.rs"
+
+[[bin]]
+name = "docforge-desktop"
+path = "src/main.rs"
+
+[workspace]
+
+[dependencies]
+docforge-core = { path = "../docforge/crates/docforge-core" }
+docforge-server = { path = "../docforge/crates/docforge-server" }
+tauri = { version = "=2.12.7", default-features = false, features = ["wry", "common-controls-v6"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+tauri-build = "=2.7.6"

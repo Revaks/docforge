@@ -664,7 +664,7 @@ fn convert_docx_to_pdf(docx_bytes: &[u8], work_dir: &Path) -> Result<Vec<u8>, St
     fs::write(&input, docx_bytes).map_err(|error| error.to_string())?;
 
     let profile_url = file_url(&profile_dir);
-    let mut command = Command::new("soffice");
+    let mut command = Command::new(docforge_core::tools::libreoffice_program());
     command
         .arg(format!("-env:UserInstallation={profile_url}"))
         .arg("--headless")

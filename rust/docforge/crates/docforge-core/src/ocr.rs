@@ -1,7 +1,7 @@
 //! OCR abstraction and the Tesseract TSV adapter.
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -397,6 +397,7 @@ fn union_bbox(left: BBox, right: BBox) -> BBox {
 #[derive(Debug, Clone)]
 pub struct TesseractCli {
     program: OsString,
+    tessdata_dir: Option<PathBuf>,
     timeout: Duration,
     cancel: Option<Arc<AtomicBool>>,
 }
@@ -410,7 +411,8 @@ impl Default for TesseractCli {
 impl TesseractCli {
     pub fn new() -> Self {
         Self {
-            program: OsString::from("tesseract"),
+            program: crate::tools::tesseract_program().into_os_string(),
+            tessdata_dir: crate::tools::tesseract_tessdata_dir(),
             timeout: DEFAULT_TESSERACT_TIMEOUT,
             cancel: None,
         }
@@ -420,9 +422,16 @@ impl TesseractCli {
     pub fn with_program(program: impl Into<OsString>) -> Self {
         Self {
             program: program.into(),
+            tessdata_dir: None,
             timeout: DEFAULT_TESSERACT_TIMEOUT,
             cancel: None,
         }
+    }
+
+    /// Use a specific Tesseract `tessdata` directory.
+    pub fn with_tessdata_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.tessdata_dir = Some(directory.into());
+        self
     }
 
     /// Override the process timeout.
@@ -489,7 +498,11 @@ impl TesseractCli {
             .arg("--psm")
             .arg(psm)
             .arg("-l")
-            .arg(&mapped_language)
+            .arg(&mapped_language);
+        if let Some(directory) = &self.tessdata_dir {
+            command.arg("--tessdata-dir").arg(directory);
+        }
+        command
             .arg("tsv")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

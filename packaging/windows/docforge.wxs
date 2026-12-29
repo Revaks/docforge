@@ -13,41 +13,207 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of DocForge is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Revaks/docforge" />
+    <Property Id="ARPCONTACT" Value="https://github.com/Revaks/docforge" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="DocForge is installed. Use the Desktop or Start menu shortcut to open it." />
+
+    <Icon Id="DocForgeIcon" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="DocForgeIcon" />
+
+    <UIRef Id="DocForgeUI" />
+
     <Feature Id="ProductFeature" Title="DocForge" Level="1">
-      <ComponentRef Id="MainBinary" />
-      <ComponentRef Id="ReadmeFile" />
+      <ComponentRef Id="DocForgeExe" />
+      <ComponentRef Id="CliExe" />
+      <ComponentRef Id="ReadmeDocs" />
+      <ComponentRef Id="ThirdPartyDocs" />
+      <ComponentRef Id="VCRuntimeRoot" />
+      <ComponentRef Id="VCRuntimeBin" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentGroupRef Id="ResourcesComponents" />
     </Feature>
+
+    <CustomAction Id="GrantWebView2Permissions"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="[SystemFolder]icacls.exe &quot;[INSTALLFOLDER]resources\webview2&quot; /grant *S-1-15-2-2:(OI)(CI)(RX) /grant *S-1-15-2-1:(OI)(CI)(RX) /T /C /Q"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="GrantWebView2Permissions" After="InstallFiles">NOT Installed</Custom>
+    </InstallExecuteSequence>
   </Product>
 
   <Fragment>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
-        <Directory Id="INSTALLFOLDER" Name="DocForge" />
+        <Directory Id="INSTALLFOLDER" Name="DocForge">
+          <Directory Id="BinFolder" Name="bin" />
+          <Directory Id="ResourcesFolder" Name="resources" />
+        </Directory>
       </Directory>
+      <Directory Id="CommonProgramsFolder" Name="Programs">
+        <Directory Id="ProgramMenuDir" Name="DocForge" />
+      </Directory>
+      <Directory Id="CommonDesktopFolder" Name="Desktop" />
     </Directory>
   </Fragment>
 
   <Fragment>
     <DirectoryRef Id="INSTALLFOLDER">
-      <Component Id="MainBinary" Guid="*">
-        <File Id="DocForgeExe"
+      <Component Id="DocForgeExe" Guid="*">
+        <File Id="DocForgeExeFile"
+              Name="DocForge.exe"
+              Source="$(var.StageDir)\DocForge.exe"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="ReadmeDocs" Guid="*">
+        <File Id="ReadmeFile"
+              Name="README.md"
+              Source="$(var.StageDir)\README.md"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="ThirdPartyDocs" Guid="*">
+        <File Id="ThirdPartyNoticesFile"
+              Name="THIRD_PARTY_NOTICES.md"
+              Source="$(var.StageDir)\THIRD_PARTY_NOTICES.md"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="VCRuntimeRoot" Guid="15D8B48E-F0C1-483D-9449-B436D874DD33">
+        <File Id="VCRootConcrt" Name="concrt140.dll" Source="$(var.StageDir)\concrt140.dll" />
+        <File Id="VCRootMsvcp" Name="msvcp140.dll" Source="$(var.StageDir)\msvcp140.dll" />
+        <File Id="VCRootMsvcp1" Name="msvcp140_1.dll" Source="$(var.StageDir)\msvcp140_1.dll" />
+        <File Id="VCRootMsvcp2" Name="msvcp140_2.dll" Source="$(var.StageDir)\msvcp140_2.dll" />
+        <File Id="VCRootMsvcpAtomic" Name="msvcp140_atomic_wait.dll" Source="$(var.StageDir)\msvcp140_atomic_wait.dll" />
+        <File Id="VCRootMsvcpCodecvt" Name="msvcp140_codecvt_ids.dll" Source="$(var.StageDir)\msvcp140_codecvt_ids.dll" />
+        <File Id="VCRootVcamp" Name="vcamp140.dll" Source="$(var.StageDir)\vcamp140.dll" />
+        <File Id="VCRootVccorlib" Name="vccorlib140.dll" Source="$(var.StageDir)\vccorlib140.dll" />
+        <File Id="VCRootVcomp" Name="vcomp140.dll" Source="$(var.StageDir)\vcomp140.dll" />
+        <File Id="VCRootVcruntime" Name="vcruntime140.dll" Source="$(var.StageDir)\vcruntime140.dll" KeyPath="yes" />
+        <File Id="VCRootVcruntime1" Name="vcruntime140_1.dll" Source="$(var.StageDir)\vcruntime140_1.dll" />
+        <File Id="VCRootVcruntimeThreads" Name="vcruntime140_threads.dll" Source="$(var.StageDir)\vcruntime140_threads.dll" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="BinFolder">
+      <Component Id="CliExe" Guid="*">
+        <File Id="CliExeFile"
               Name="docforge.exe"
-              Source="$(var.BinDir)\docforge.exe"
+              Source="$(var.StageDir)\bin\docforge.exe"
               KeyPath="yes" />
         <Environment Id="PathEntry"
                      Name="PATH"
-                     Value="[INSTALLFOLDER]"
+                     Value="[BinFolder]"
                      Permanent="no"
                      Part="last"
                      Action="set"
                      System="yes" />
       </Component>
-      <Component Id="ReadmeFile" Guid="*">
-        <File Id="ReadmeMd"
-              Name="README.md"
-              Source="$(var.BinDir)\README.md"
-              KeyPath="yes" />
+      <Component Id="VCRuntimeBin" Guid="3B9A6C91-8F70-4232-8626-CC33FCC667E4">
+        <File Id="VCBinConcrt" Name="concrt140.dll" Source="$(var.StageDir)\bin\concrt140.dll" />
+        <File Id="VCBinMsvcp" Name="msvcp140.dll" Source="$(var.StageDir)\bin\msvcp140.dll" />
+        <File Id="VCBinMsvcp1" Name="msvcp140_1.dll" Source="$(var.StageDir)\bin\msvcp140_1.dll" />
+        <File Id="VCBinMsvcp2" Name="msvcp140_2.dll" Source="$(var.StageDir)\bin\msvcp140_2.dll" />
+        <File Id="VCBinMsvcpAtomic" Name="msvcp140_atomic_wait.dll" Source="$(var.StageDir)\bin\msvcp140_atomic_wait.dll" />
+        <File Id="VCBinMsvcpCodecvt" Name="msvcp140_codecvt_ids.dll" Source="$(var.StageDir)\bin\msvcp140_codecvt_ids.dll" />
+        <File Id="VCBinVcamp" Name="vcamp140.dll" Source="$(var.StageDir)\bin\vcamp140.dll" />
+        <File Id="VCBinVccorlib" Name="vccorlib140.dll" Source="$(var.StageDir)\bin\vccorlib140.dll" />
+        <File Id="VCBinVcomp" Name="vcomp140.dll" Source="$(var.StageDir)\bin\vcomp140.dll" />
+        <File Id="VCBinVcruntime" Name="vcruntime140.dll" Source="$(var.StageDir)\bin\vcruntime140.dll" KeyPath="yes" />
+        <File Id="VCBinVcruntime1" Name="vcruntime140_1.dll" Source="$(var.StageDir)\bin\vcruntime140_1.dll" />
+        <File Id="VCBinVcruntimeThreads" Name="vcruntime140_threads.dll" Source="$(var.StageDir)\bin\vcruntime140_threads.dll" />
       </Component>
     </DirectoryRef>
+  </Fragment>
+
+  <Fragment>
+    <DirectoryRef Id="ProgramMenuDir">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="DocForge"
+                  Description="DocForge - local document workspace"
+                  Target="[INSTALLFOLDER]DocForge.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="DocForgeIcon" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\DocForge"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="CommonDesktopFolder">
+      <Component Id="DesktopShortcut" Guid="*">
+        <Shortcut Id="DesktopShortcut"
+                  Name="DocForge"
+                  Description="DocForge - local document workspace"
+                  Target="[INSTALLFOLDER]DocForge.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="DocForgeIcon" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\DocForge"
+                       Name="DesktopShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+
+  <Fragment>
+    <UI Id="DocForgeUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Publish Dialog="BrowseDlg" Control="OK" Event="DoAction" Value="WixUIValidatePath" Order="3">1</Publish>
+      <Publish Dialog="BrowseDlg" Control="OK" Event="SpawnDialog" Value="InvalidDirDlg" Order="4"><![CDATA[NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg">NOT Installed</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">Installed AND PATCH</Publish>
+
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath" Order="2">NOT WIXUI_DONTVALIDATEPATH</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3"><![CDATA[NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="4">WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"</Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" Order="1">NOT Installed</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">Installed AND PATCH</Publish>
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+
+      <Property Id="ARPNOMODIFY" Value="1" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
   </Fragment>
 </Wix>

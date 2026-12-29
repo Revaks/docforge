@@ -8,7 +8,7 @@ mod jobs;
 mod state;
 mod ui;
 
-use std::io;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -33,15 +33,28 @@ pub fn router_with_state(state: AppState) -> Router {
         .fallback(ui::fallback)
 }
 
+/// Возвращает каталог локальных данных, который использует приложение.
+///
+/// Явный путь имеет приоритет, затем `DOCFORGE_DATA_DIR`, затем
+/// пользовательский каталог данных ОС (`%LOCALAPPDATA%\DocForge` в Windows,
+/// `$XDG_DATA_HOME/DocForge` или `~/.local/share/DocForge` в Unix). Если
+/// подходящий каталог определить не удалось, используется `./docforge-data`.
+pub fn data_directory(explicit: Option<PathBuf>) -> PathBuf {
+    state::default_data_dir(explicit)
+}
+
 /// Создаёт маршрутизатор с хранилищем по умолчанию.
 ///
 /// Для серверного запуска используйте [`run`] или [`run_with_options`], чтобы
 /// получить ошибки инициализации в виде `io::Result`, а не в ответе HTTP.
 pub fn router() -> Router {
-    match AppState::new(state::default_data_dir(None)) {
+    match AppState::new(data_directory(None)) {
         Ok(app_state) => router_with_state(app_state),
         Err(error) => {
-            eprintln!("DocForge could not initialize local data storage: {error}");
+            let _ = writeln!(
+                io::stderr(),
+                "DocForge could not initialize local data storage: {error}"
+            );
             Router::new()
                 .route("/", get(ui::index))
                 .route("/health", get(api::health))
@@ -60,7 +73,7 @@ pub async fn run(port: u16) -> io::Result<()> {
 
 /// Запускает сервер на `127.0.0.1` с необязательными параметрами запуска.
 pub async fn run_with_options(port: u16, data_dir: Option<PathBuf>) -> io::Result<()> {
-    let path = state::default_data_dir(data_dir);
+    let path = data_directory(data_dir);
     let app_state = AppState::new(&path)?;
     run_with_state(port, app_state, None, |_| {}).await
 }
@@ -89,9 +102,13 @@ where
         "http://{local_address}/#token={}{route}",
         app_state.auth_token()
     );
-    println!("DocForge listening on http://{local_address}");
-    println!("Open this local access link: {url}");
-    println!("Data directory: {}", app_state.data_dir().display());
+    // A desktop build has no console. Writing to an inaccessible stdout must
+    // not panic the server task, so diagnostics are best-effort here.
+    let mut output = io::stdout();
+    let _ = writeln!(output, "DocForge listening on http://{local_address}");
+    let _ = writeln!(output, "Open this local access link: {url}");
+    let _ = writeln!(output, "Data directory: {}", app_state.data_dir().display());
+    let _ = output.flush();
     on_ready(&url);
 
     axum::serve(listener, router_with_state(app_state))

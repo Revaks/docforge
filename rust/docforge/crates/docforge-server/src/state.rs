@@ -762,8 +762,40 @@ impl AppState {
 
 pub(crate) fn default_data_dir(explicit: Option<PathBuf>) -> PathBuf {
     explicit
-        .or_else(|| std::env::var_os("DOCFORGE_DATA_DIR").map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("DOCFORGE_DATA_DIR")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(platform_data_dir)
         .unwrap_or_else(|| PathBuf::from("./docforge-data"))
+}
+
+#[cfg(windows)]
+fn platform_data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .map(|path| path.join("DocForge"))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_data_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .map(|path| path.join("Library/Application Support/DocForge"))
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn platform_data_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(xdg).join("DocForge"));
+    }
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .map(|path| path.join(".local/share/DocForge"))
 }
 
 pub(crate) fn now_ms() -> u64 {

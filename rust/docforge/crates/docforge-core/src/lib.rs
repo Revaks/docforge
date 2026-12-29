@@ -15,6 +15,7 @@ pub mod perspective;
 mod scan_layout;
 pub mod searchable_pdf;
 mod signature;
+pub mod tools;
 pub use compare::{
     compare_documents, compare_page_images, compare_pdf_pages, image_similarity, load_raster_page,
     paragraph_similarity, render_html_report, CompareError, ComparisonReport, DiffEntry, DiffOp,
