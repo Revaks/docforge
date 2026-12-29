@@ -184,10 +184,31 @@ jobs:
             if (-not (Test-Path -LiteralPath $path)) { throw "Installed file not found: $path" }
           }
 
-          $startMenu = "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\DocForge\DocForge.lnk"
-          $desktop = "C:\Users\Public\Desktop\DocForge.lnk"
-          if (-not (Test-Path -LiteralPath $startMenu)) { throw "Start menu shortcut not found: $startMenu" }
-          if (-not (Test-Path -LiteralPath $desktop)) { throw "Desktop shortcut not found: $desktop" }
+          $commonPrograms = [Environment]::GetFolderPath("CommonPrograms")
+          $userPrograms = [Environment]::GetFolderPath("Programs")
+          function Show-InstallDiagnostics {
+            Write-Host "MSI install log tail:"
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 120 }
+            Write-Host "DocForge shortcuts found in Start menus:"
+            Get-ChildItem -Path @($commonPrograms, $userPrograms) -Recurse -Filter "DocForge*.lnk" -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host "  $($_.FullName)" }
+          }
+
+          $startMenuCandidates = @()
+          if ($commonPrograms) { $startMenuCandidates += Join-Path $commonPrograms "DocForge\DocForge.lnk" }
+          if ($userPrograms) { $startMenuCandidates += Join-Path $userPrograms "DocForge\DocForge.lnk" }
+          $startMenuCandidates = @($startMenuCandidates | Select-Object -Unique)
+          $startMenu = @($startMenuCandidates | Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -First 1
+          if (-not $startMenu) {
+            Show-InstallDiagnostics
+            throw "Start menu shortcut not found. Candidates: $($startMenuCandidates -join '; ')"
+          }
+          $commonDesktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
+          $desktop = if ($commonDesktop) { Join-Path $commonDesktop "DocForge.lnk" } else { "C:\Users\Public\Desktop\DocForge.lnk" }
+          if (-not (Test-Path -LiteralPath $desktop)) {
+            Show-InstallDiagnostics
+            throw "Desktop shortcut not found: $desktop"
+          }
           $shell = New-Object -ComObject WScript.Shell
           foreach ($shortcutPath in @($startMenu, $desktop)) {
             $shortcut = $shell.CreateShortcut($shortcutPath)
