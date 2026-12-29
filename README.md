@@ -103,17 +103,17 @@ PDF и DOCX, экспортом EPUB 3, оцифровкой сканов (OCR �
 
 ## Установка
 
-Готовые сборки доступны на [странице релиза v0.3.0](https://github.com/Revaks/docforge/releases/tag/v0.3.0).
+Готовые сборки доступны на [странице релиза v0.3.1](https://github.com/Revaks/docforge/releases/tag/v0.3.1).
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64, установщик (настольное приложение + всё необходимое) | [DocForge-0.3.0-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.3.0/DocForge-0.3.0-x64.msi) |
-| Windows x64, CLI-архив (без встроенных компонентов) | [docforge-0.3.0-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.3.0/docforge-0.3.0-x86_64-pc-windows-msvc.zip) |
-| Linux x86_64, CLI | [docforge-0.3.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.3.0/docforge-0.3.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows x64, установщик (настольное приложение + всё необходимое) | [DocForge-0.3.1-x64.msi](https://github.com/Revaks/docforge/releases/download/v0.3.1/DocForge-0.3.1-x64.msi) |
+| Windows x64, CLI-архив (без встроенных компонентов) | [docforge-0.3.1-x86_64-pc-windows-msvc.zip](https://github.com/Revaks/docforge/releases/download/v0.3.1/docforge-0.3.1-x86_64-pc-windows-msvc.zip) |
+| Linux x86_64, CLI | [docforge-0.3.1-x86_64-unknown-linux-gnu.tar.gz](https://github.com/Revaks/docforge/releases/download/v0.3.1/docforge-0.3.1-x86_64-unknown-linux-gnu.tar.gz) |
 
 ### Windows (x64)
 
-Запустите `DocForge-0.3.0-x64.msi` и пройдите мастер установки. Установщик
+Запустите `DocForge-0.3.1-x64.msi` и пройдите мастер установки. Установщик
 размещает приложение в `C:\Program Files\DocForge`, создаёт ярлыки «DocForge»
 на рабочем столе и в меню «Пуск», добавляет `bin` в системный `PATH`. В
 установщике уже есть Tesseract, языковые модели, PDFium, LibreOffice, Java,
@@ -140,7 +140,7 @@ Windows ZIP содержит только CLI-бинарник и не вклю�
 ### Linux (x86_64)
 
 ```sh
-tar -xzf docforge-0.3.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf docforge-0.3.1-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 docforge "$HOME/.local/bin/docforge"
 docforge --version
 docforge ui
@@ -177,13 +177,13 @@ cd ..\docforge-desktop
 cargo build --release --locked
 cd ..\..
 python packaging\windows\prepare_payload.py
-powershell -ExecutionPolicy Bypass -File packaging\windows\build-msi.ps1 -Version 0.3.0
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-msi.ps1 -Version 0.3.1
 ```
 
 `prepare_payload.py` скачивает закреплённые версии Tesseract, PDFium, DejaVu,
 LibreOffice, Java, EPUBCheck и WebView2 (около 1,2–1,4 ГБ), проверяет SHA-256 и
 собирает каталог `dist\windows\stage`. Готовый установщик появляется в
-`dist\windows\DocForge-0.3.0-x64.msi`.
+`dist\windows\DocForge-0.3.1-x64.msi`.
 
 ## Быстрый старт
 
