@@ -14,14 +14,18 @@
                   DowngradeErrorMessage="A newer version of DocForge is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Per-machine installation uses Windows Installer's redirected shell
+         folders. Generate regular shortcuts, so starting DocForge never
+         triggers an advertised-feature repair. -->
+    <Property Id="DISABLEADVTSHORTCUTS" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Revaks/docforge" />
     <Property Id="ARPCONTACT" Value="https://github.com/Revaks/docforge" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
               Value="DocForge is installed. Use the Desktop or Start menu shortcut to open it." />
 
-    <Icon Id="DocForgeIcon" SourceFile="$(var.IconFile)" />
-    <Property Id="ARPPRODUCTICON" Value="DocForgeIcon" />
+    <Icon Id="DocForgeIcon.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="DocForgeIcon.ico" />
 
     <UIRef Id="DocForgeUI" />
 
@@ -54,10 +58,10 @@
           <Directory Id="ResourcesFolder" Name="resources" />
         </Directory>
       </Directory>
-      <Directory Id="CommonProgramsFolder" Name="Programs">
+      <Directory Id="ProgramMenuFolder">
         <Directory Id="ProgramMenuDir" Name="DocForge" />
       </Directory>
-      <Directory Id="CommonDesktopFolder" Name="Desktop" />
+      <Directory Id="DesktopFolder" />
     </Directory>
   </Fragment>
 
@@ -73,14 +77,15 @@
                     Name="DocForge"
                     Description="DocForge - local document workspace"
                     WorkingDirectory="INSTALLFOLDER"
-                    Icon="DocForgeIcon" />
+                    Advertise="yes" />
           <Shortcut Id="DesktopShortcut"
-                    Directory="CommonDesktopFolder"
+                    Directory="DesktopFolder"
                     Name="DocForge"
                     Description="DocForge - local document workspace"
                     WorkingDirectory="INSTALLFOLDER"
-                    Icon="DocForgeIcon" />
+                    Advertise="yes" />
         </File>
+        <RemoveFolder Id="RemoveDocForgeProgramMenu" Directory="ProgramMenuDir" On="uninstall" />
       </Component>
       <Component Id="ReadmeDocs" Guid="*">
         <File Id="ReadmeFile"

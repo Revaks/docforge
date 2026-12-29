@@ -1,6 +1,6 @@
 # DocForge (Rust workspace)
 
-Standalone Cargo workspace DocForge **0.3.0**. Материалы и
+Standalone Cargo workspace DocForge **0.3.1**. Материалы и
 полный план — в `../../materials/` (`PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`).
 Скрытых сетевых вызовов для обработки пользовательских документов нет.
 

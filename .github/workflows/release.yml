@@ -186,54 +186,12 @@ jobs:
             if (-not (Test-Path -LiteralPath $path)) { throw "Installed file not found: $path" }
           }
 
-          $commonPrograms = [Environment]::GetFolderPath("CommonPrograms")
-          $userPrograms = [Environment]::GetFolderPath("Programs")
-          $commonDesktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
-          $userDesktop = [Environment]::GetFolderPath("DesktopDirectory")
-          function Show-InstallDiagnostics {
-            Write-Host "MSI install log path: $log"
-            if (Test-Path -LiteralPath $log) {
-              Write-Host "MSI install log size: $((Get-Item -LiteralPath $log).Length) bytes"
-              Write-Host "Shortcut-related install log lines:"
-              Select-String -Path $log -Pattern "Shortcut|StartMenuShortcut|DesktopShortcut|Return value 3" -ErrorAction SilentlyContinue |
-                Select-Object -Last 100 | ForEach-Object { Write-Host $_.Line }
-              Write-Host "MSI install log tail:"
-              Get-Content -LiteralPath $log -Tail 80
-            } else {
-              Write-Host "MSI install log not found"
-            }
-            Write-Host "Shell folders: commonPrograms=$commonPrograms userPrograms=$userPrograms commonDesktop=$commonDesktop userDesktop=$userDesktop"
-            Write-Host "DocForge shortcuts found:"
-            Get-ChildItem -Path @($commonPrograms, $userPrograms, $commonDesktop, $userDesktop) -Recurse -Filter "DocForge*.lnk" -ErrorAction SilentlyContinue |
-              ForEach-Object { Write-Host "  $($_.FullName)" }
-            if (Test-Path "HKLM:\Software\DocForge") {
-              Write-Host "HKLM:\Software\DocForge registry values:"
-              Get-ItemProperty "HKLM:\Software\DocForge" | Format-List | Out-String | Write-Host
-            } else {
-              Write-Host "HKLM:\Software\DocForge registry key not found"
-            }
-          }
-
-          $startMenuCandidates = @()
-          if ($commonPrograms) { $startMenuCandidates += Join-Path $commonPrograms "DocForge\DocForge.lnk" }
-          if ($userPrograms) { $startMenuCandidates += Join-Path $userPrograms "DocForge\DocForge.lnk" }
-          $startMenuCandidates = @($startMenuCandidates | Select-Object -Unique)
-          $startMenu = @($startMenuCandidates | Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -First 1
-          if (-not $startMenu) {
-            Show-InstallDiagnostics
-            throw "Start menu shortcut not found. Candidates: $($startMenuCandidates -join '; ')"
-          }
-          $desktop = if ($commonDesktop) { Join-Path $commonDesktop "DocForge.lnk" } else { "C:\Users\Public\Desktop\DocForge.lnk" }
-          if (-not (Test-Path -LiteralPath $desktop)) {
-            Show-InstallDiagnostics
-            throw "Desktop shortcut not found: $desktop"
-          }
-          $shell = New-Object -ComObject WScript.Shell
-          foreach ($shortcutPath in @($startMenu, $desktop)) {
-            $shortcut = $shell.CreateShortcut($shortcutPath)
-            if ($shortcut.TargetPath -ne "$installed\DocForge.exe") {
-              throw "Unexpected shortcut target for ${shortcutPath}: $($shortcut.TargetPath)"
-            }
+          . ./packaging/windows/shortcut-checks.ps1
+          try {
+            Assert-DocForgeShortcuts -InstallFolder $installed
+          } catch {
+            Show-DocForgeShortcutDiagnostics -Log $log
+            throw
           }
 
           $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
@@ -257,6 +215,7 @@ jobs:
           }
           $appVersion = (Get-Item "$installed\DocForge.exe").VersionInfo.FileVersion
           if ($appVersion -ne $version) { throw "Unexpected DocForge.exe version: $appVersion" }
+          Assert-DocForgeShortcutLaunch -InstallFolder $installed
 
           $uninstallLog = Join-Path (Get-Location) "dist\windows\msi-uninstall.log"
           if (Test-Path -LiteralPath $uninstallLog) { Remove-Item -LiteralPath $uninstallLog -Force }
@@ -267,8 +226,7 @@ jobs:
             throw "MSI uninstall failed with exit code $($uninstall.ExitCode)"
           }
           if (Test-Path -LiteralPath $installed) { throw "Install directory still exists after uninstall" }
-          if (Test-Path -LiteralPath $startMenu) { throw "Start menu shortcut still exists after uninstall" }
-          if (Test-Path -LiteralPath $desktop) { throw "Desktop shortcut still exists after uninstall" }
+          Assert-DocForgeShortcuts -InstallFolder $installed -Uninstalled
 
       - name: Remove stage before uploading artifacts
         shell: pwsh
