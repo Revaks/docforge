@@ -163,6 +163,31 @@ jobs:
       - name: Check desktop build
         run: cargo check --locked
 
+  installer-shortcuts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install WiX Toolset v3
+        shell: pwsh
+        run: |
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path 'C:\Program Files (x86)\WiX Toolset v3.14\bin\candle.exe')) {
+            choco install wixtoolset --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "WiX installation failed: $LASTEXITCODE" }
+          }
+      - name: Verify shortcuts through install, upgrade, repair and uninstall
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust\docforge\Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          ./packaging/windows/test-msi-shortcuts.ps1 -Version $version
+      - name: Collect installer diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shortcut-test-logs
+          path: dist/shortcut-test/**/*.log
+          if-no-files-found: warn
+
   browser:
     runs-on: ubuntu-latest
     defaults:
