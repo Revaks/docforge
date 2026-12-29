@@ -7,7 +7,7 @@ Standalone Cargo workspace DocForge **0.3.1**. Материалы и
 ## Установка
 
 Готовые сборки публикуются в [GitHub Releases](https://github.com/Revaks/docforge/releases):
-Windows x64 MSI (`DocForge-0.3.0-x64.msi`), portable Windows ZIP и Linux
+Windows x64 MSI (`DocForge-0.3.1-x64.msi`), portable Windows ZIP и Linux
 x86_64 tar.gz. MSI устанавливает настольное приложение `DocForge.exe` с
 собственным окном WebView2, CLI в `Program Files\DocForge\bin`, ярлыки в меню
 «Пуск» и на рабочем столе и добавляет каталог CLI в системный `PATH`.
