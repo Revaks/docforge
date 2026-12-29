@@ -1,16 +1,20 @@
 # DocForge (Rust workspace)
 
-Standalone Cargo workspace DocForge **0.2.0**. Материалы и
+Standalone Cargo workspace DocForge **0.3.0**. Материалы и
 полный план — в `../../materials/` (`PROJECT_BRIEF.md`, `IMPLEMENTATION_PLAN.md`).
 Скрытых сетевых вызовов для обработки пользовательских документов нет.
 
 ## Установка
 
 Готовые сборки публикуются в [GitHub Releases](https://github.com/Revaks/docforge/releases):
-Windows x64 MSI (`DocForge-0.2.0-x64.msi`), portable Windows ZIP и Linux
-x86_64 tar.gz. MSI устанавливает `docforge.exe` в `Program Files\DocForge` и
-добавляет каталог в системный `PATH`. На Linux после распаковки архива
-установите бинарник командой `install -Dm755 docforge "$HOME/.local/bin/docforge"`.
+Windows x64 MSI (`DocForge-0.3.0-x64.msi`), portable Windows ZIP и Linux
+x86_64 tar.gz. MSI устанавливает настольное приложение `DocForge.exe` с
+собственным окном WebView2, CLI в `Program Files\DocForge\bin`, ярлыки в меню
+«Пуск» и на рабочем столе и добавляет каталог CLI в системный `PATH`.
+Tesseract с языковыми моделями, PDFium, шрифт, LibreOffice, Java и EPUBCheck
+входят в состав установщика; он работает офлайн. На Linux после распаковки
+архива установите бинарник командой
+`install -Dm755 docforge "$HOME/.local/bin/docforge"`.
 Если `~/.local/bin` находится в `PATH`, запуск доступен через `docforge ui`.
 
 Сборка из исходников:
@@ -107,10 +111,11 @@ docforge epub-check book.epub
 маппятся в идентификаторы Tesseract (`rus+eng`, `pol` и т. д.). Неизвестный тег
 отклоняется с объяснением; неизвестный язык не подставляется молча.
 
-Для `digitize --to pdf` нужен TTF-шрифт с кириллицей. Ищется DejaVu Sans,
-Liberation Sans, Arial/Segoe UI в обычных системных путях; можно задать точный
-путь переменной `DOCFORGE_FONT_PATH`. Если Tesseract/его обучающие данные или
-подходящий шрифт отсутствуют, CLI сообщает причину и возвращает код 2.
+Для `digitize --to pdf` нужен TTF-шрифт с кириллицей. Сначала используется
+встроенный DejaVu Sans, затем DejaVu Sans/Liberation Sans/Arial/Segoe UI в
+обычных системных путях; можно задать точный путь переменной `DOCFORGE_FONT_PATH`.
+Если Tesseract/его обучающие данные или подходящий шрифт отсутствуют, CLI
+сообщает причину и возвращает код 2.
 `--to docx` использует `write_docx` и сохраняет редактируемые распознанные
 блоки, нативные таблицы и приблизительную геометрию страницы.
 
@@ -170,10 +175,14 @@ code 2; сам diff DOCX без `--pages` LibreOffice не требует. `--re
 - `2` — отсутствует внешний инструмент, OCR traineddata или нужный шрифт;
 - `3` — невалидный/неподдерживаемый вход, язык или DPI.
 
-Для `convert <file.docx> --to pdf` нужна `soffice` (LibreOffice); для
-`epub-check` — `epubcheck` (Java). Tesseract должен быть установлен отдельно, с
-`eng`/`rus` и другими используемыми traineddata. Инструменты не устанавливаются
-автоматически.
+В полном Windows MSI Tesseract, PDFium, LibreOffice, Java, EPUBCheck, шрифт и
+фиксированный WebView2 уже встроены и подхватываются автоматически. В
+CLI-архивах и Linux-сборке для `convert <file.docx> --to pdf` нужна `soffice`
+(LibreOffice), для `epub-check` — Java + `epubcheck`, для OCR — Tesseract с
+нужными traineddata. Их можно указать через `DOCFORGE_TESSERACT`,
+`DOCFORGE_TESSDATA_DIR`, `DOCFORGE_SOFFICE`, `DOCFORGE_JAVA`,
+`DOCFORGE_EPUBCHECK_JAR`, `DOCFORGE_FONT_PATH` и `PDFIUM_LIB_PATH`; иначе они
+ищутся в `PATH`. Подробный перечень — в корневом README.
 
 ## Работа с документами и ограничения
 
@@ -227,8 +236,10 @@ reports получают осмысленные имена. Polling/SSE обно
 API сессии обменивает ссылочный token на HttpOnly/SameSite cookie; остальные
 API-маршруты требуют cookie или локальный auth header. Для cookie-authenticated
 запросов, меняющих данные, сервер также проверяет Origin. Документы, настройки,
-история ревизий, задачи и результаты сохраняются JSON/файлами в каталоге данных
-(по умолчанию `./docforge-data/`, игнорируется Git). Upload ограничен 64 MiB.
+история ревизий, задачи и результаты сохраняются JSON/файлами в каталоге данных.
+По умолчанию это `%LOCALAPPDATA%\DocForge` в Windows, `$XDG_DATA_HOME/DocForge`
+или `~/.local/share/DocForge` в Unix; `--data-dir` и `DOCFORGE_DATA_DIR` имеют
+приоритет. Upload ограничен 64 MiB.
 Задачи конвертации, OCR и сравнения выполняются в фоне; их состояние доступно
 через API, SSE и страницу Jobs. Editor сохраняет текстовые правки, изменения
 ячеек, полужирное/курсивное форматирование и подписи с ревизиями. Для работы

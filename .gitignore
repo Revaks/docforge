@@ -3,3 +3,12 @@ data/
 target/
 **/*.rs.bk
 /coverage/
+
+# Windows release payload and installer build artifacts
+/dist/
+/packaging/windows/cache/
+__pycache__/
+
+# Tauri generated schemas and local build logs
+/rust/docforge-desktop/gen/
+*.log

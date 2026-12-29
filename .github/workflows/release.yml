@@ -41,77 +41,201 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: rust/docforge
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build release binary
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust\docforge\Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          "value=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "DocForge version: $version"
+
+      - name: Build CLI
+        working-directory: rust/docforge
         run: cargo build --release --locked -p docforge-cli
-      - name: Smoke test binary
+
+      - name: Smoke test CLI
+        working-directory: rust/docforge
+        shell: pwsh
         run: |
           .\target\release\docforge.exe --version
           .\target\release\docforge.exe --help | Out-Null
-      - name: Package Windows zip
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          $stage = Join-Path $env:RUNNER_TEMP "docforge-win"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\release\docforge.exe $stage
-          Copy-Item README.md (Join-Path $stage "README.md")
-          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath "docforge-${version}-x86_64-pc-windows-msvc.zip" -Force
-      - name: Build MSI installer
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          $stage = Join-Path $env:RUNNER_TEMP "docforge-msi"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\release\docforge.exe $stage
-          Copy-Item README.md (Join-Path $stage "README.md")
 
+      - name: Build desktop app
+        working-directory: rust/docforge-desktop
+        run: cargo build --release --locked
+
+      - name: Stage binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\binaries | Out-Null
+          Copy-Item rust\docforge\target\release\docforge.exe dist\binaries\docforge.exe
+          Copy-Item rust\docforge-desktop\target\release\docforge-desktop.exe dist\binaries\docforge-desktop.exe
+          Copy-Item README.md dist\binaries\README.md
+
+      - name: Package Windows CLI archive
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.value }}"
+          $stage = Join-Path $env:RUNNER_TEMP "docforge-win"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item dist\binaries\docforge.exe $stage
+          Copy-Item README.md (Join-Path $stage "README.md")
+          New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath "dist\windows\docforge-${version}-x86_64-pc-windows-msvc.zip" -Force
+
+      - name: Free Rust build directories
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force rust\docforge\target, rust\docforge-desktop\target
+
+      - name: Ensure 7-Zip is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
+            choco install 7zip --no-progress -y
+          }
+
+      - name: Prepare self-contained payload
+        shell: pwsh
+        run: |
+          python packaging\windows\prepare_payload.py `
+            --stage dist\windows\stage `
+            --cli dist\binaries\docforge.exe `
+            --desktop dist\binaries\docforge-desktop.exe
+
+      - name: Free download and extraction cache
+        shell: pwsh
+        run: |
+          if (Test-Path packaging\windows\cache) {
+            Remove-Item -Recurse -Force packaging\windows\cache
+          }
+
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
           $candle = Get-Command candle.exe -ErrorAction SilentlyContinue
           if (-not $candle) {
             Write-Host "Installing WiX Toolset..."
             choco install wixtoolset --no-progress -y
             $found = Get-ChildItem "C:\Program Files (x86)" -Filter candle.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) {
+              $found = Get-ChildItem "C:\Program Files" -Filter candle.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            }
             if (-not $found) { throw "candle.exe not found after WiX Toolset installation" }
-            $wixbin = $found.DirectoryName
+            $wixbin = Split-Path -Parent $found.FullName
           } else {
-            $wixbin = Split-Path $candle.Source -Parent
+            $wixbin = Split-Path -Parent $candle.Source
           }
+          "WIX_BIN=$wixbin" >> $env:GITHUB_ENV
           Write-Host "Using WiX from $wixbin"
 
-          & (Join-Path $wixbin "candle.exe") -nologo -arch x64 "-dVersion=$version" "-dBinDir=$stage" -out "docforge.wixobj" "..\..\packaging\windows\docforge.wxs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & (Join-Path $wixbin "light.exe") -nologo -out "DocForge-${version}-x64.msi" "docforge.wixobj"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path "DocForge-${version}-x64.msi")) { throw "MSI was not produced" }
-          Get-Item "DocForge-${version}-x64.msi" | Select-Object Name, Length
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.value }}"
+          ./packaging/windows/build-msi.ps1 `
+            -Version $version `
+            -Stage dist\windows\stage `
+            -Output dist\windows
+
       - name: Verify MSI installs and uninstalls silently
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          $msi = (Resolve-Path "DocForge-${version}-x64.msi").Path
+          $version = "${{ steps.version.outputs.value }}"
+          $msi = (Resolve-Path "dist\windows\DocForge-$version-x64.msi").Path
           $log = Join-Path $env:RUNNER_TEMP "msi-install.log"
           $install = Start-Process msiexec.exe -ArgumentList @("/i", "`"$msi`"", "/qn", "/norestart", "/l*v", "`"$log`"") -Wait -PassThru
           if ($install.ExitCode -ne 0) {
-            if (Test-Path $log) { Get-Content $log -Tail 120 }
+            if (Test-Path $log) { Get-Content $log -Tail 160 }
             throw "MSI install failed with exit code $($install.ExitCode)"
           }
-          $installed = "C:\Program Files\DocForge\docforge.exe"
-          if (-not (Test-Path $installed)) { throw "Installed binary not found at $installed" }
-          & $installed --version
+
+          $installed = "C:\Program Files\DocForge"
+          $required = @(
+            "$installed\DocForge.exe",
+            "$installed\vcruntime140.dll",
+            "$installed\msvcp140.dll",
+            "$installed\bin\docforge.exe",
+            "$installed\bin\vcruntime140.dll",
+            "$installed\README.md",
+            "$installed\THIRD_PARTY_NOTICES.md",
+            "$installed\resources\webview2\msedgewebview2.exe",
+            "$installed\resources\tesseract\tesseract.exe",
+            "$installed\resources\tesseract\tessdata\rus.traineddata",
+            "$installed\resources\tesseract\tessdata\eng.traineddata",
+            "$installed\resources\libreoffice\program\soffice.com",
+            "$installed\resources\libreoffice\program\soffice.exe",
+            "$installed\resources\libreoffice\program\mergedlo.dll",
+            "$installed\resources\jre\bin\java.exe",
+            "$installed\resources\epubcheck\epubcheck.jar",
+            "$installed\resources\pdfium\pdfium.dll",
+            "$installed\resources\fonts\DejaVuSans.ttf",
+            "$installed\resources\licenses\tesseract-LICENSE"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path -LiteralPath $path)) { throw "Installed file not found: $path" }
+          }
+
+          $startMenu = "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\DocForge\DocForge.lnk"
+          $desktop = "C:\Users\Public\Desktop\DocForge.lnk"
+          if (-not (Test-Path -LiteralPath $startMenu)) { throw "Start menu shortcut not found: $startMenu" }
+          if (-not (Test-Path -LiteralPath $desktop)) { throw "Desktop shortcut not found: $desktop" }
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($shortcutPath in @($startMenu, $desktop)) {
+            $shortcut = $shell.CreateShortcut($shortcutPath)
+            if ($shortcut.TargetPath -ne "$installed\DocForge.exe") {
+              throw "Unexpected shortcut target for ${shortcutPath}: $($shortcut.TargetPath)"
+            }
+          }
+
+          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if ($machinePath -notlike "*$installed\bin*") { throw "INSTALLFOLDER\bin was not added to the machine PATH" }
+
+          & "$installed\bin\docforge.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "Installed docforge.exe --version failed" }
+          & "$installed\resources\tesseract\tesseract.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled Tesseract failed to start" }
+          & "$installed\resources\libreoffice\program\soffice.com" --version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled LibreOffice failed to start" }
+          & "$installed\resources\jre\bin\java.exe" -version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled Java failed to start" }
+
+          $product = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" |
+            Where-Object { $_.DisplayName -eq "DocForge" } |
+            Select-Object -First 1
+          if (-not $product) { throw "DocForge is missing from Apps & Features" }
+          if ($product.DisplayVersion -ne $version) {
+            throw "Unexpected installed version: $($product.DisplayVersion)"
+          }
+          $appVersion = (Get-Item "$installed\DocForge.exe").VersionInfo.FileVersion
+          if ($appVersion -ne $version) { throw "Unexpected DocForge.exe version: $appVersion" }
+
           $uninstall = Start-Process msiexec.exe -ArgumentList @("/x", "`"$msi`"", "/qn", "/norestart") -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "MSI uninstall failed with exit code $($uninstall.ExitCode)" }
+          if (Test-Path -LiteralPath $installed) { throw "Install directory still exists after uninstall" }
+          if (Test-Path -LiteralPath $startMenu) { throw "Start menu shortcut still exists after uninstall" }
+          if (Test-Path -LiteralPath $desktop) { throw "Desktop shortcut still exists after uninstall" }
+
+      - name: Remove stage before uploading artifacts
+        shell: pwsh
+        run: |
+          if (Test-Path dist\windows\stage) { Remove-Item -Recurse -Force dist\windows\stage }
+          if (Test-Path dist\windows\obj) { Remove-Item -Recurse -Force dist\windows\obj }
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
           path: |
-            rust/docforge/docforge-*-x86_64-pc-windows-msvc.zip
-            rust/docforge/DocForge-*-x64.msi
+            dist/windows/DocForge-*-x64.msi
+            dist/windows/docforge-*-x86_64-pc-windows-msvc.zip
           if-no-files-found: error
 
   release:

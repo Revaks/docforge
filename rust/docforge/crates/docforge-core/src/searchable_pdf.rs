@@ -196,6 +196,12 @@ pub fn find_cyrillic_font() -> Option<PathBuf> {
         return is_font_candidate(&path).then_some(path);
     }
 
+    if let Some(bundled) = crate::tools::bundled_font_path() {
+        if is_font_candidate(&bundled) {
+            return Some(bundled);
+        }
+    }
+
     let mut candidates = vec![
         PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
         PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed.ttf"),

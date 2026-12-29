@@ -240,7 +240,7 @@ enum Commands {
         #[arg(long, default_value_t = 8765)]
         port: u16,
 
-        /// Каталог локальных данных (по умолчанию DOCFORGE_DATA_DIR или ./docforge-data).
+        /// Каталог локальных данных (по умолчанию DOCFORGE_DATA_DIR или каталог данных пользователя).
         #[arg(long)]
         data_dir: Option<PathBuf>,
     },
@@ -251,7 +251,7 @@ enum Commands {
         #[arg(long, default_value_t = 8765)]
         port: u16,
 
-        /// Каталог локальных данных (по умолчанию DOCFORGE_DATA_DIR или ./docforge-data).
+        /// Каталог локальных данных (по умолчанию DOCFORGE_DATA_DIR или каталог данных пользователя).
         #[arg(long)]
         data_dir: Option<PathBuf>,
     },
@@ -437,8 +437,11 @@ fn convert_docx_to_pdf_with_program(
 ) -> Result<(), ExternalToolError> {
     let temporary = TempDirectory::create("docforge-soffice")
         .map_err(|error| ExternalToolError::Io(error.to_string()))?;
+    let profile = temporary.path().join("profile");
+    fs::create_dir_all(&profile).map_err(|error| ExternalToolError::Io(error.to_string()))?;
     let mut command = Command::new(program);
     command
+        .arg(format!("-env:UserInstallation={}", file_url(&profile)))
         .arg("--headless")
         .arg("--convert-to")
         .arg("pdf")
@@ -459,6 +462,19 @@ fn convert_docx_to_pdf_with_program(
     }
     fs::copy(&generated, output).map_err(|error| ExternalToolError::Io(error.to_string()))?;
     Ok(())
+}
+
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let path = path
+        .replace(' ', "%20")
+        .replace('#', "%23")
+        .replace('?', "%3F");
+    if cfg!(windows) {
+        format!("file:///{path}")
+    } else {
+        format!("file://{path}")
+    }
 }
 
 fn resolve_page_source(
@@ -543,10 +559,11 @@ fn run_docx_to_pdf(input: &Path, output: Option<PathBuf>) -> ExitCode {
         return ExitCode::from(3);
     }
 
+    let soffice = docforge_core::tools::libreoffice_program();
     match convert_docx_to_pdf_with_program(
         input,
         &output,
-        OsStr::new("soffice"),
+        soffice.as_os_str(),
         EXTERNAL_TOOL_TIMEOUT,
     ) {
         Ok(()) => {
@@ -561,8 +578,9 @@ fn run_epub_check(input: &Path) -> ExitCode {
     if let Err(code) = validate_input_file(input, "epub") {
         return code;
     }
-    let mut command = Command::new("epubcheck");
-    command.arg(input);
+    let (program, arguments) = docforge_core::tools::epubcheck_invocation(input);
+    let mut command = Command::new(program);
+    command.args(arguments);
     match run_external_command(&mut command, EXTERNAL_TOOL_TIMEOUT) {
         Ok(()) => {
             println!("EPUBCheck: ошибок не найдено.");
@@ -853,13 +871,12 @@ fn run_compare(
                 return ExitCode::FAILURE;
             }
         };
-        let source_a = match resolve_page_source(a, kind_a, &temporary, "a", OsStr::new("soffice"))
-        {
+        let soffice = docforge_core::tools::libreoffice_program();
+        let source_a = match resolve_page_source(a, kind_a, &temporary, "a", soffice.as_os_str()) {
             Ok(source) => source,
             Err(code) => return code,
         };
-        let source_b = match resolve_page_source(b, kind_b, &temporary, "b", OsStr::new("soffice"))
-        {
+        let source_b = match resolve_page_source(b, kind_b, &temporary, "b", soffice.as_os_str()) {
             Ok(source) => source,
             Err(code) => return code,
         };

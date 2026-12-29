@@ -146,6 +146,23 @@ jobs:
           exit "$status"
       - run: cargo run --locked -p docforge-cli -- --help
 
+  desktop:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust/docforge-desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check desktop formatting
+        run: cargo fmt -- --check
+      - name: Run desktop clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Check desktop build
+        run: cargo check --locked
+
   browser:
     runs-on: ubuntu-latest
     defaults:
